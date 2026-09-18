@@ -104,7 +104,7 @@ func UpdateServerOnline(rdb *redis.Client, roomID string, serverID string, count
 	// 2. Add serverID to the registry set (no expiration for Set members)
 	pipe.SAdd(ctx, registryKey, serverID)
 
-	_, err := pipe.Exec(ctx)
+	_, err := pipe.Exec(ctx) // 一次网络往返执行上述两个命令
 	if err != nil {
 		logger.Log.Error("[REDIS INFRA] Failed to report server stats", zap.Error(err))
 	}
@@ -195,7 +195,7 @@ func GetRoomLikes(rdb *redis.Client, roomID string) uint64 {
 	key := fmt.Sprintf(KeyRoomLikes, roomID)
 
 	val, err := rdb.Get(ctx, key).Result()
-	if err != nil {	
+	if err != nil {
 		if err == redis.Nil {
 			return 0
 		}

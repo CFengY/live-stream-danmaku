@@ -207,23 +207,23 @@ func (m *Manager) handleUnregister(client *Client) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if clients, ok := m.Rooms[client.RoomID]; ok {
-		if _, ok := clients[client]; ok {
-			delete(clients, client)
+	if clients, ok := m.Rooms[client.RoomID]; ok { // 如果该房间存在
+		if _, ok := clients[client]; ok { // 如果房间里存在该客户端（即用户）
+			delete(clients, client) // 删除该客户端
 			// Do NOT close(client.Send) here if workers are still using it.
 			// close(client.Send)
-			client.Close()
+			client.Close() // 关闭客户端
 			// logger.Log.Info(
 			// 	"[MANAGER] Client disconnected",
 			// 	zap.Uint64("userID", client.UserID),
 			// 	zap.Int("total", len(clients)),
 			// )
 			// Clean up room and STOP subscription if last client leaves
-			if len(clients) == 0 {
-				delete(m.Rooms, client.RoomID)
+			if len(clients) == 0 { // 如果是最后一个用户
+				delete(m.Rooms, client.RoomID) // 删除这个房间
 				if cancel, exists := m.cancelSub[client.RoomID]; exists {
-					cancel() // Signals subscribeToRoom to exit
-					delete(m.cancelSub, client.RoomID)
+					cancel()                           // Signals subscribeToRoom to exit
+					delete(m.cancelSub, client.RoomID) // 取消这个房间的订阅
 					logger.Log.Info("[MANAGER] Room subscription stopped", zap.String("room", client.RoomID))
 				}
 			}
@@ -400,8 +400,8 @@ func (m *Manager) subscribeToRoom(ctx context.Context, roomID string) {
 func (m *Manager) broadcastToLocalClients(roomID string, payload []byte) {
 	//read lock
 	m.mu.RLock()
-	clients, ok := m.Rooms[roomID]
-	if !ok {
+	clients, ok := m.Rooms[roomID] //获取该房间的所有客户端（即用户）
+	if !ok {                       // 如果该房间不存在
 		m.mu.RUnlock()
 		return
 	}
@@ -413,13 +413,13 @@ func (m *Manager) broadcastToLocalClients(roomID string, payload []byte) {
 	}
 	m.mu.RUnlock()
 
-	job := &BroadcastJob{
+	job := &BroadcastJob{ // 创建广播任务
 		Clients: targetClients,
 		Payload: payload,
 	}
 	// 4. Non-blocking Dispatch to Workers
 	select {
-	case m.broadcastJobChan <- job:
+	case m.broadcastJobChan <- job: // 一般情况下都走这个case
 		// Success: Worker will handle it
 	default:
 		// Failsafe: If workers are too slow, we must drop the job
