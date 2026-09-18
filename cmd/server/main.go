@@ -1,9 +1,14 @@
 package main
 
 import (
-	"flag" // command line arguments
+	"context"
+	"flag"
+	"fmt"
+	"os"
 
 	"github.com/charlesAcmen/livestream-danmaku/internal/api"
+	"github.com/charlesAcmen/livestream-danmaku/internal/auth"
+	"github.com/charlesAcmen/livestream-danmaku/internal/config"
 	"github.com/charlesAcmen/livestream-danmaku/internal/infra"
 	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
 	"github.com/charlesAcmen/livestream-danmaku/internal/repo"
@@ -13,40 +18,92 @@ import (
 	"go.uber.org/zap"
 )
 
-func main() {
-	// 1. Initialize Logger
-	// Use "dev" for colored output, "prod" for JSON.
-	logger.InitLogger("dev")
-	defer logger.Sync()
+// visitedFlags 返回本次运行中被显式设置过的 flag 名集合。
+//
+// 只有显式设置过的 flag 才应覆盖配置文件：否则 flag 的默认值会盖掉配置里的值。
+func visitedFlags() map[string]bool {
+	visited := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	return visited
+}
 
-	// Define command-line flag for port. Default is 8080.
-	// port is argument name,8080 is default value, "server port" is help message
-	// port is in *string type
-	port := flag.String("port", "8080", "server port")
-	//resolve arguments,port is given value
+// main 启动弹幕服务，加载配置、初始化依赖并注册认证和 WebSocket 路由。
+//
+// 参数：无函数参数；通过 -config 指定本地覆盖层，-port 覆盖监听端口，
+// 环境变量 JWT_SECRET 优先于配置文件里的 server.jwt_secret。
+// 返回：无返回值；配置或启动失败时记录致命日志并退出进程。
+func main() {
+	defaultConfig := flag.String("config-default", config.DefaultPath, "默认配置层路径")
+	configPath := flag.String("config", config.OverlayPath, "本地覆盖层路径，可以不存在")
+	port := flag.String("port", "", "监听端口，覆盖配置文件里的 server.port")
 	flag.Parse()
-	logger.Log.Info("[SERVER]Starting server...", zap.String("port", *port))
+
+	// 配置必须先于 logger 加载：日志格式本身是配置项。此时 logger 尚未初始化，
+	// 失败信息只能直接写 stderr。
+	visited := visitedFlags()
+	cfg, err := config.Load(*defaultConfig, *configPath, visited["config"])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[SERVER] 配置加载失败: %v\n", err)
+		os.Exit(1)
+	}
+	if visited["port"] {
+		cfg.Server.Port = *port
+	}
+
+	// 1. Initialize Logger
+	// "prod" outputs JSON, anything else outputs colored development format.
+	logger.InitLogger(cfg.Log.Env)
+	defer logger.Sync()
+	logger.Log.Info("[SERVER]Starting server...", zap.String("port", cfg.Server.Port))
+
+	tokens, err := auth.NewTokens(cfg.Server.JWTSecret)
+	if err != nil {
+		logger.Log.Fatal("[SERVER] Invalid JWT configuration", zap.Error(err))
+	}
 
 	//IMPORTANT:
 	//initialize Global WebSocket Handlers
 	//logic handler functions[Danmaku,Like,Broadcast stats]
 	ws.RegisterActionHandlers()
 
-	// 1. Init DB (Shared by all layers)
-	db := infra.InitDB()
-	// 2. Init Layers (Dependency Injection)
+	// 2. Init DB (Shared by all layers)
+	db, err := infra.InitDB(cfg.MySQL)
+	if err != nil {
+		logger.Log.Fatal("[SERVER] Database initialization failed", zap.Error(err))
+	}
+
+	// 3. Init Layers (Dependency Injection)
 	// Repo -> Service -> Handler
 	messageRepo := repo.NewMessageRepo(db)
 	chatService := service.NewChatService(messageRepo)
-	// 3. Init WebSocket Manager
-	manager := ws.NewManager()
+
+	// 4. Init shared connections here, then hand them to the WebSocket Manager.
+	// The Manager no longer builds its own connections, so every endpoint in use
+	// comes from this one config load.
+	rdb := infra.InitRedisClient(cfg.Redis)
+	producer, err := infra.InitKafkaProducer(cfg.Kafka)
+	if err != nil {
+		logger.Log.Fatal("[SERVER] Kafka producer initialization failed", zap.Error(err))
+	}
+	manager := ws.NewManager(cfg.WS, cfg.Kafka.Topic, rdb, producer)
 	go manager.Start()
+	logger.Log.Info("[SERVER] WebSocket manager started",
+		zap.Duration("broadcast_interval", cfg.WS.BroadcastInterval),
+		zap.Duration("online_ttl", cfg.WS.OnlineTTL),
+	)
 
-	// 4. Setup API Handlers (Dependency Injection)
+	// 5. Setup API Handlers (Dependency Injection)
 	// We pass the manager and service into the handler.
-	chatHandler := api.NewChatHandler(chatService, manager)
+	blacklist := auth.NewRedisBlacklist(rdb)
+	sessions := ws.NewSessions(rdb, blacklist)
+	if err := sessions.Start(context.Background()); err != nil {
+		logger.Log.Fatal("[SERVER] Revocation subscription failed", zap.Error(err))
+	}
+	defer sessions.Close()
+	chatHandler := api.NewChatHandler(chatService, manager, sessions)
+	authHandler := api.NewAuthHandler(service.NewAuthService(repo.NewUserRepo(db)), tokens, blacklist)
 
-	// 4. Init Router
+	// 6. Init Router
 	// r := gin.Default()
 	//blank slate
 	r := gin.New()
@@ -54,9 +111,13 @@ func main() {
 	r.Use(gin.Recovery())
 
 	// WebSocket Route
-	r.GET("/ws", chatHandler.ConnectWebSocket)
+	r.POST("/api/v1/auth/register", authHandler.Register)
+	r.POST("/api/v1/auth/login", authHandler.Login)
+	r.POST("/api/v1/auth/logout", authHandler.Logout)
+	r.GET("/api/v1/users/me", authHandler.RequireAuth(), authHandler.Me)
+	r.GET("/ws", authHandler.RequireAuth(), chatHandler.ConnectWebSocket)
 
-	addr := ":" + *port
+	addr := ":" + cfg.Server.Port
 	if err := r.Run(addr); err != nil {
 		logger.Log.Fatal("[SERVER]Server startup failed", zap.Error(err))
 	}

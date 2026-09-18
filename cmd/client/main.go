@@ -5,17 +5,31 @@ import (
 	"encoding/json" //serilize and deserilize danmaku messages
 	"flag"          // command line arguments
 	"fmt"
+	"net/http"
 	"net/url"   // parse url
 	"os"        // operating system functions
 	"os/signal" // handle signals
-	"time"
 
+	"github.com/charlesAcmen/livestream-danmaku/internal/config"
 	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
 	"github.com/charlesAcmen/livestream-danmaku/internal/model"
 	"github.com/gorilla/websocket" // websocket library
 	"go.uber.org/zap"
 )
 
+// visitedFlags 返回本次运行中被显式设置过的 flag 名集合。
+//
+// 只有显式设置过的 flag 才应覆盖配置文件：否则 flag 的默认值会盖掉配置里的值。
+func visitedFlags() map[string]bool {
+	visited := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	return visited
+}
+
+// sendPacket 将业务数据封装成 WsPacket JSON 并通过 WebSocket 发送。
+//
+// 参数：c：已建立的 WebSocket 连接；msgType：弹幕或点赞等协议类型；data：对应消息类型的负载，允许为 nil。
+// 返回：无返回值；发送失败时记录日志。
 func sendPacket(c *websocket.Conn, msgType int, data interface{}) {
 	// 1.data to JSON bytes
 	// e.g. {"content": "hello"}
@@ -32,42 +46,57 @@ func sendPacket(c *websocket.Conn, msgType int, data interface{}) {
 	}
 }
 
+// main 启动交互式弹幕客户端，携带 JWT 建立连接并处理收发消息和退出信号。
+//
+// 参数：无函数参数；-port、-room、-token 分别覆盖配置里的 client.port、client.room
+// 与 client.token（后者默认取自环境变量 DANMAKU_TOKEN）。
+// 返回：无返回值；连接结束或收到中断信号时退出，配置缺失或连接失败时记录致命日志。
 func main() {
-	logger.InitLogger("dev")
-	defer logger.Sync()
-
-	// Define command-line flag for the target server port.
-	port := flag.String("port", "8080", "server port to connect to")
-	uid := flag.String("uid", "", "user id (random if empty)")
-	room := flag.String("room", "1001", "room id")
+	defaultConfig := flag.String("config-default", config.DefaultPath, "默认配置层路径")
+	configPath := flag.String("config", config.OverlayPath, "本地覆盖层路径，可以不存在")
+	port := flag.String("port", "", "服务端端口，覆盖配置文件里的 client.port")
+	room := flag.String("room", "", "房间号，覆盖配置文件里的 client.room")
+	token := flag.String("token", "", "JWT，覆盖配置文件与环境变量")
 	flag.Parse()
 
-	//Generate random user if not provided
-	if *uid == "" {
-		*uid = fmt.Sprintf("%d", time.Now().UnixNano())
+	// 配置必须先于 logger 加载：日志格式本身是配置项。
+	visited := visitedFlags()
+	cfg, err := config.Load(*defaultConfig, *configPath, visited["config"])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[CLIENT] 配置加载失败: %v\n", err)
+		os.Exit(1)
+	}
+	if visited["port"] {
+		cfg.Client.Port = *port
+	}
+	if visited["room"] {
+		cfg.Client.Room = *room
+	}
+	if visited["token"] {
+		cfg.Client.Token = *token
 	}
 
-	logger.Log.Info("Connecting...", zap.String("uid", *uid), zap.String("room", *room))
+	logger.InitLogger(cfg.Log.Env)
+	defer logger.Sync()
+
+	if cfg.Client.Token == "" {
+		logger.Log.Fatal("Set DANMAKU_TOKEN or pass -token after logging in")
+	}
 
 	// 1. server address
 	//Scheme: protocol, Host: server address, Path: route
-	u := url.URL{Scheme: "ws", Host: "127.0.0.1:" + *port, Path: "/ws"}
+	u := url.URL{Scheme: "ws", Host: "127.0.0.1:" + cfg.Client.Port, Path: "/ws"}
 	q := u.Query()
-	//?uid=...
-	q.Set("uid", *uid)
-	//&name=...
-	q.Set("name", *uid) // Use ID as name for simplicity
-	//&room=...
-	q.Set("room", *room)
+	q.Set("room", cfg.Client.Room)
 	u.RawQuery = q.Encode()
 
-	//ws://localhost:8080/ws?uid=1001&name=1001&room=1001
+	// ws://localhost:8080/ws?room=1001
 	logger.Log.Info("[CLIENT]Connecting to...", zap.String("url", u.String()))
 
 	// 2. initiate connection (handshake)
 	// Dial is like making a phone call, send a HTTP request with a header with upgrade:websocket
 	// returns a conn (connection object) when connected
-	c, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	c, _, err := websocket.DefaultDialer.Dial(u.String(), http.Header{"Authorization": []string{"Bearer " + cfg.Client.Token}})
 	if err != nil {
 		logger.Log.Fatal("[CLIENT]connecting failed", zap.Error(err))
 	}

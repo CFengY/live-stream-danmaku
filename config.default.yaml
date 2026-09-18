@@ -1,0 +1,168 @@
+# 默认配置层 —— 随仓库提交，所有键都必须有值。
+#
+# 加载顺序（后者覆盖前者）：
+#   1. 本文件 config.default.yaml
+#   2. config.yaml（本地覆盖层，可选，已被 .gitignore 忽略）
+#   3. 环境变量（JWT_SECRET / DANMAKU_TOKEN，以及 DANMAKU_ 前缀的任意键）
+#
+# 这里的值对齐 docker-compose.yaml 的本地开发环境，不包含任何真实凭据。
+# 只想改少数几项时不要动本文件，改为 cp config.example.yaml config.yaml 再改，
+# 覆盖层只需写要改的键，其余继续沿用这里的值。
+
+# ── 日志 ──────────────────────────────────────────────────────────────
+log:
+  # 日志格式。"prod" 输出 JSON（便于采集），其余任何值输出带颜色的开发格式。
+  env: dev
+
+# ── HTTP / WebSocket 服务端 ───────────────────────────────────────────
+server:
+  # 监听端口。可用 -port 覆盖。
+  port: "8080"
+  # HS256 签名密钥。留空则由环境变量 JWT_SECRET 提供，且环境变量优先级更高。
+  # 长度不足 32 字节时服务拒绝启动。不要在这里填真实密钥。
+  jwt_secret: ""
+
+# ── MySQL ────────────────────────────────────────────────────────────
+mysql:
+  # 以下六项用于拼装连接串。改完这六项无需动代码。
+  # 数据库主机。
+  host: 127.0.0.1
+  # 数据库端口。
+  port: 3306
+  # 登录用户名。
+  user: root
+  # 登录密码。对齐 docker-compose 的 MYSQL_ROOT_PASSWORD，仅用于本地开发。
+  password: root
+  # 库名，需已存在；表由服务启动时的 AutoMigrate 自动建立。
+  database: danmaku_db
+  # 字符集，需与服务端一致，否则中文会乱码。
+  charset: utf8mb4
+  # 连接池上限（服务端与消费者共用）。压测时若 QPS 上不去可先调大这里。
+  max_open_conns: 100
+  # 空闲连接数。不得超过 max_open_conns，否则启动即报错。
+  max_idle_conns: 10
+  # 单条连接最长存活时间，避免被 MySQL 侧的超时断开后仍被复用。
+  conn_max_lifetime: 1h
+
+# ── Redis ────────────────────────────────────────────────────────────
+redis:
+  # 地址，格式 host:port。承载 Pub/Sub 广播、点赞计数、在线心跳与 JWT 黑名单。
+  addr: 127.0.0.1:6379
+  # 密码，无密码留空。
+  password: ""
+  # 逻辑库编号（0-15）。
+  db: 0
+  # 连接池大小。0 表示沿用 go-redis 默认值（约 GOMAXPROCS×10）。
+  pool_size: 0
+
+# ── Kafka ────────────────────────────────────────────────────────────
+kafka:
+  # broker 列表。生产者、消费者、两个压测入口共用这一处，换地址只改这里。
+  brokers:
+    - 127.0.0.1:9092
+  # 弹幕持久化主题。生产、消费、压测三处共用，改它三边同时生效。
+  topic: danmaku_save_topic
+  # 消费组 ID。同组内分摊分区；换一个新的 group_id 会从头重放历史消息。
+  group_id: danmaku_group_v1
+
+  # 异步生产者参数。
+  producer:
+    # Sarama 内部 channel 缓冲。写满后投递会阻塞，形成对广播链路的背压。
+    channel_buffer_size: 16384
+    # 写入确认级别：none 最快但可能丢；local 等 leader 落盘；all 等所有副本同步。
+    required_acks: local # none | local | all
+    # 压缩算法，用于减少网络带宽占用。
+    compression: snappy # none | gzip | snappy | lz4 | zstd
+    # 批量阈值：单个分区攒够这么多条就发送。
+    flush_messages: 50
+    # 单批条数上限。必须不小于 flush_messages，否则启动即报错（sarama 的要求）。
+    flush_max_messages: 200
+    # 批量等待时间上限：到时间即使没攒够条数也会发送。
+    flush_frequency: 50ms
+    # 单批字节上限，超过也会触发发送。
+    flush_bytes: 8192
+
+  # 消费者组参数。
+  consumer:
+    # 起始偏移：oldest 从头消费（不漏停机期间的消息）；newest 只消费启动之后产生的。
+    offsets_initial: oldest # oldest 从头消费 | newest 只消费新消息
+    # 单次拉取上限（字节）。调大可减少网络往返，代价是单批内存占用更高。
+    fetch_default: 5242880 # 单次拉取上限，5MB
+
+# ── 落盘消费者（cmd/consumer）────────────────────────────────────────
+consumer:
+  # 单次批量 INSERT 的行数，攒够就立刻落盘。
+  batch_size: 1000
+  # 刷盘间隔：即使没攒够 batch_size，超过这个时间也会落盘。
+  flush_interval: 2s
+  # 单批写入失败后的重试次数，用尽则丢弃该批并记录错误日志。
+  max_db_retries: 3
+  # 两次重试之间的退避时间。
+  backoff: 500ms
+  # 消费者到落盘 worker 的队列长度，即背压缓冲区；写满会阻塞 Kafka 消费。
+  channel_buffer: 2000
+  # Consume 循环报错后的重试间隔。
+  retry_delay: 1s
+
+# ── WebSocket 广播 ───────────────────────────────────────────────────
+ws:
+  # 广播 worker 协程数。多个 worker 并行消费任务队列，避免单点瓶颈。
+  worker_count: 100
+  # 统计广播与在线心跳的上报间隔。
+  broadcast_interval: 3s
+  # 在线心跳 TTL。留 0 表示自动取 2×broadcast_interval + 1s（当前为 7s）。
+  # 显式填写时必须大于两倍的 broadcast_interval，否则心跳会提前过期、在线数抖动。
+  online_ttl: 0
+  # 广播入口 channel 缓冲，用于承接瞬时消息高峰。
+  broadcast_chan_size: 1024
+  # 广播任务队列长度。队列满时整条广播任务被丢弃并记录警告。
+  job_chan_size: 1000
+  # sync.Pool 中复用切片的初始容量，减少 GC 压力。
+  client_pool_cap: 500
+  # 单客户端发送队列长度。写满时该连接被跳过，而不是阻塞广播 worker。
+  client_send_chan_size: 4096
+  # 等待 Redis 订阅建立就绪的超时，超时则拒绝启动。
+  sub_ready_timeout: 2s
+  # JWT 黑名单补查周期，用于弥补 Pub/Sub 通知不持久化导致的漏收。
+  reconcile_interval: 3s
+
+# ── 交互式 CLI 客户端（cmd/client）───────────────────────────────────
+client:
+  # 目标服务端端口。可用 -port 覆盖。
+  port: "8080"
+  # 默认加入的房间号。可用 -room 覆盖。
+  room: "1001"
+  # JWT。留空则由环境变量 DANMAKU_TOKEN 提供，也可用 -token 覆盖。
+  token: ""
+
+# ── 压测工具（cmd/benchmark）─────────────────────────────────────────
+benchmark:
+  # 目标服务端列表，连接按 Round-Robin 均摊。压多实例时逐个列出。
+  hosts:
+    - localhost:8081
+    - localhost:8082
+  # 并发连接数。可用 -c 覆盖。
+  total_clients: 30000
+  # 发言者比例，其余为只收不发的潜水用户。
+  active_user_ratio: 0.001
+  # 发言者的平均发送间隔。可用 -r 覆盖。
+  message_interval: 1s
+  # 每个房间容纳的机器人数，用于把连接分散到多个房间。
+  room_capacity: 100000
+  # 建连速度限制：每个周期才发起一个连接，避免触发端口或连接数上限。
+  ramp_up_speed: 1ms
+  # 周期性汇总报告的间隔。
+  report_interval: 10s
+  # 房间名前缀，%d 处填入房间序号。
+  room_prefix: "room_%d"
+  # JWT。留空则由环境变量 DANMAKU_TOKEN 提供，也可用 -token 覆盖。
+  token: ""
+
+  # Kafka 纯写入吞吐压测（cmd/benchmark/kafka）专用参数。
+  kafka:
+    # 总共发送的消息条数。
+    total_messages: 5000000
+    # 并发 worker 数，每个 worker 每发一条 sleep 1ms。
+    goroutines: 300
+    # 压测消息使用的房间号。
+    room_id: room_benchmark_1

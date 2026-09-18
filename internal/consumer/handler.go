@@ -7,45 +7,45 @@ import (
 	"time"
 
 	"github.com/IBM/sarama"
+	"github.com/charlesAcmen/livestream-danmaku/internal/config"
 	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
 	"github.com/charlesAcmen/livestream-danmaku/internal/model"
 	"github.com/charlesAcmen/livestream-danmaku/internal/repo"
 	"go.uber.org/zap"
 )
 
-const (
-	// FlushInterval triggers DB write if buffer isn't full after this time.
-	FlushInterval = 2 * time.Second
-
-	// MaxDBRetries defines retry attempts for DB persistence.
-	MaxDBRetries = 3
-
-	// ChannelBufferSize defines how many messages can be queued before blocking the Kafka consumer.
-	// This acts as a backpressure mechanism.
-	ChannelBufferSize = 2000
-
-	BackoffDuration = 500 * time.Millisecond
-)
-
 // DanmakuHandler handles Kafka messages and asynchronously flushes them to DB.
 type DanmakuHandler struct {
-	repo      *repo.MessageRepo
-	batchSize int
+	repo *repo.MessageRepo
 
 	// msgChan is the pipeline between Kafka consumer and DB worker.
+	// Its capacity acts as a backpressure mechanism: when it fills up,
+	// ConsumeClaim blocks and slows Kafka consumption down.
 	msgChan chan *model.DanmakuMessage
 
 	// wg ensures the DB worker finishes processing before the app exits.
 	wg sync.WaitGroup
+
+	// 以下参数来自 config.ConsumerConfig，构造时写入，运行期只读。
+	batchSize     int
+	flushInterval time.Duration
+	maxDBRetries  int
+	backoff       time.Duration
 }
 
 // NewDanmakuHandler creates a new handler instance.
-func NewDanmakuHandler(r *repo.MessageRepo, batchSize int) *DanmakuHandler {
+//
+// 参数：r：弹幕落盘仓储；cfg：批量大小、刷盘间隔、重试次数与队列缓冲长度。
+// 返回：*DanmakuHandler：尚未启动 DB worker 的处理器，worker 在 Setup 中随会话启动。
+func NewDanmakuHandler(r *repo.MessageRepo, cfg config.ConsumerConfig) *DanmakuHandler {
 	return &DanmakuHandler{
-		repo:      r,
-		batchSize: batchSize,
+		repo: r,
 		// Buffered channel to decouple consumption from DB writes.
-		msgChan: make(chan *model.DanmakuMessage, ChannelBufferSize),
+		msgChan:       make(chan *model.DanmakuMessage, cfg.ChannelBuffer),
+		batchSize:     cfg.BatchSize,
+		flushInterval: cfg.FlushInterval,
+		maxDBRetries:  cfg.MaxDBRetries,
+		backoff:       cfg.Backoff,
 	}
 }
 
@@ -131,7 +131,7 @@ func (h *DanmakuHandler) dbWorker(ctx context.Context) {
 	// Local buffer for the worker
 	// only make once for each worker
 	buffer := make([]*model.DanmakuMessage, 0, h.batchSize)
-	ticker := time.NewTicker(FlushInterval)
+	ticker := time.NewTicker(h.flushInterval)
 	defer ticker.Stop()
 
 	logger.Log.Info("[DB WORKER] Worker started")
@@ -206,7 +206,7 @@ func (h *DanmakuHandler) flushBuffer(ctx context.Context, batch []*model.Danmaku
 	count := len(batch)
 
 	// Retry Logic (For transient DB failures)
-	for i := 0; i < MaxDBRetries; i++ {
+	for i := 0; i < h.maxDBRetries; i++ {
 		err := h.repo.CreateInBatches(batch)
 		if err == nil {
 			logger.Log.Info("[DB WORKER] Saved batch to MySQL", zap.Int("count", count))
@@ -219,7 +219,7 @@ func (h *DanmakuHandler) flushBuffer(ctx context.Context, batch []*model.Danmaku
 
 		// Backoff
 		select {
-		case <-time.After(BackoffDuration):
+		case <-time.After(h.backoff):
 			// Continue loop
 		case <-ctx.Done():
 			logger.Log.Error("[DB WORKER] Context cancelled during backoff, dropping data", zap.Int("count", count))

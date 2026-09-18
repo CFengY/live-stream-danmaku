@@ -1,116 +1,146 @@
 package infra
 
 import (
-	"time"
+	"fmt"
 
 	"github.com/IBM/sarama"
+	"github.com/charlesAcmen/livestream-danmaku/internal/config"
 	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
 	"go.uber.org/zap"
 )
 
-const (
-	DanmakuSaveTopic    = "danmaku_save_topic" // Topic name for danmaku saving
-	ProducerChanBufSize = 16384
-)
+// InitKafkaProducer 创建异步生产者，按配置设置确认策略、压缩与批处理。
+//
+// 参数：cfg：brokers 与生产者参数；主题不在这里指定，由发送方携带。
+// 返回：sarama.AsyncProducer：可用的异步生产者；error：初始化失败时的错误。
+func InitKafkaProducer(cfg config.KafkaConfig) (sarama.AsyncProducer, error) {
+	p := cfg.Producer
+	saramaCfg := sarama.NewConfig()
 
-func InitKafkaProducer(brokers []string) sarama.AsyncProducer {
-	// Init Kafka Producer
-	// Configure Sarama settings
-	config := sarama.NewConfig()
-	config.ChannelBufferSize = ProducerChanBufSize // Allow more buffering in memory
-	// We must wait for the acknowledgment from Kafka to ensure data is safe.
-	//   - NoResponse
-	//   - WaitForLocal: Leader returns OK after receiving
-	//   - WaitForAll: all follower synced
+	// Allow more buffering in memory.
+	saramaCfg.ChannelBufferSize = p.ChannelBufferSize
+
+	// We must wait for the acknowledgment from Kafka to ensure data is safe:
+	// NoResponse / WaitForLocal (leader returns OK after receiving) /
+	// WaitForAll (all followers synced).
 	// For Danmaku, speed > absolute consistency.
-	config.Producer.RequiredAcks = sarama.WaitForLocal
+	saramaCfg.Producer.RequiredAcks = requiredAcks(p.RequiredAcks)
 
-	// Snappy is the standard for Kafka logging (Google developed, fast/low CPU).
+	// Snappy is the standard for Kafka logging (fast, low CPU).
 	// This drastically reduces network bandwidth usage.
-	config.Producer.Compression = sarama.CompressionSnappy
+	saramaCfg.Producer.Compression = compression(p.Compression)
 
-	// Improve Batching.
-	// Sarama will wait up to 10ms or until batch size is reached.
-	// This reduces the number of requests sent to the broker.
-	// This prevents sending too many tiny packets.
+	// Improve batching: sarama waits until the message count, byte size or time
+	// threshold is reached, so we do not send a flood of tiny packets.
+	// (Producer.Flush.MaxMessages must be >= Producer.Flush.Messages when set)
+	saramaCfg.Producer.Flush.Messages = p.FlushMessages
+	saramaCfg.Producer.Flush.MaxMessages = p.FlushMaxMessages
+	saramaCfg.Producer.Flush.Frequency = p.FlushFrequency
+	saramaCfg.Producer.Flush.Bytes = p.FlushBytes
 
-	//(Producer.Flush.MaxMessages must be >= Producer.Flush.Messages when set)
-	config.Producer.Flush.Messages = 50
-	config.Producer.Flush.MaxMessages = 200
-	config.Producer.Flush.Frequency = 50 * time.Millisecond
-	config.Producer.Flush.Bytes = 8 * 1024 // 8KB
-	// We need to return success info to avoid errors in SyncProducer.
-	// config.Producer.Return.Successes = true
+	// performance optimization: no return for successful msgs (reduce channel overhead)
+	saramaCfg.Producer.Return.Successes = false
+	// return msgs with error, otherwise have no ability to monitor KAFKA
+	saramaCfg.Producer.Return.Errors = true
+	// multiple partitions in one topic of Kafka:
+	// use Random partitioner to distribute messages evenly in all partitions
+	saramaCfg.Producer.Partitioner = sarama.NewRandomPartitioner
 
-	// performance optimization:no return for successful msgs(reduce channel overhead)
-	config.Producer.Return.Successes = false
-	//return msgs with error,otherwise have no ability to monitor KAFKA
-	config.Producer.Return.Errors = true
-	// multiple partitions in one topic of Kafka
-	// Use Random partitioner to distribute messages evenly in all partitions
-	config.Producer.Partitioner = sarama.NewRandomPartitioner
-
-	// Connect to Kafka (running on localhost:9092 (in .yaml) via Docker)1
-
-	// producer, err := sarama.NewSyncProducer([]string{"localhost:9092"}, config)
-	producer, err := sarama.NewAsyncProducer(brokers, config)
+	producer, err := sarama.NewAsyncProducer(cfg.Brokers, saramaCfg)
 	if err != nil {
-		// In production, we might want to retry or fail gracefully.
-		// For now, we panic because without Kafka, persistence fails.
-		logger.Log.Panic("[KAFKA INFRA]Failed to start Kafka async producer", zap.Error(err))
+		return nil, fmt.Errorf("start kafka async producer: %w", err)
 	}
-	//listen from KAFKA producer error channel
-	//if not doing so,errors will fill in channel till blocking producer
+	// Drain the producer error channel: leaving it unread would eventually
+	// fill up and block the producer.
 	go func() {
-		for err := range producer.Errors() {
+		for e := range producer.Errors() {
 			logger.Log.Error("[KAFKA INFRA] Kafka Async Write Error",
-				zap.Error(err.Err),
-				zap.Any("msg", err.Msg),
+				zap.Error(e.Err),
+				zap.Any("msg", e.Msg),
 			)
 		}
 	}()
-	return producer
+	return producer, nil
 }
 
-// InitKafkaConsumerGroup initializes the consumer group with high-throughput settings.
-func InitKafkaConsumerGroup(brokers []string, groupID string) sarama.ConsumerGroup {
-	config := sarama.NewConfig()
-	// OffsetOldest: If the group is new, start from the very beginning.
-	// This ensures we don't miss messages sent while the consumer was down.
-	// OffsetNewest: discard history
-	config.Consumer.Offsets.Initial = sarama.OffsetOldest
+// InitKafkaConsumerGroup 创建消费者组，按配置设置起始偏移与拉取批量。
+//
+// 参数：cfg：brokers、消费组 ID 与消费者参数。
+// 返回：sarama.ConsumerGroup：可用的消费者组；error：初始化失败时的错误。
+func InitKafkaConsumerGroup(cfg config.KafkaConfig) (sarama.ConsumerGroup, error) {
+	saramaCfg := sarama.NewConfig()
 
-	// Performance: Fetch Settings (Critical for Batch Processing)
-	// Default is 1MB. Increase to 5MB to reduce network round-trips.
-	// We want to fetch a large chunk of data to feed our batch handler.
-	config.Consumer.Fetch.Default = 5 * 1024 * 1024
-	// Limit error logging for debugging
-	config.Consumer.Return.Errors = true
-
-	// Connect to Brokers
-	group, err := sarama.NewConsumerGroup(brokers, groupID, config)
-	if err != nil {
-		logger.Log.Panic("[KAFKA INFRA] Failed to create consumer group", zap.Error(err))
+	// OffsetOldest: if the group is new, start from the very beginning, so we do
+	// not miss messages sent while the consumer was down.
+	// OffsetNewest: discard history.
+	if cfg.Consumer.OffsetsInitial == "newest" {
+		saramaCfg.Consumer.Offsets.Initial = sarama.OffsetNewest
+	} else {
+		saramaCfg.Consumer.Offsets.Initial = sarama.OffsetOldest
 	}
 
-	// Monitor Errors in background
-	// It is safer to handle errors here (logging) than leaving the channel full blocking the consumer.
+	// Performance: fetch a large chunk to feed our batch handler and reduce
+	// network round-trips (sarama's default is 1MB).
+	saramaCfg.Consumer.Fetch.Default = cfg.Consumer.FetchDefault
+	// Limit error logging for debugging
+	saramaCfg.Consumer.Return.Errors = true
+
+	group, err := sarama.NewConsumerGroup(cfg.Brokers, cfg.GroupID, saramaCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create kafka consumer group: %w", err)
+	}
+
+	// Monitor errors in background. Handling them here is safer than leaving the
+	// channel full, which would block the consumer.
 	go func() {
-		for err := range group.Errors() {
-			logger.Log.Error("[KAFKA INFRA] Consumer Group Error", zap.Error(err))
+		for e := range group.Errors() {
+			logger.Log.Error("[KAFKA INFRA] Consumer Group Error", zap.Error(e))
 		}
 	}()
 
-	return group
+	return group, nil
 }
 
-// PushToInput acts as a helper to hide the select-default logic
+// requiredAcks 把配置中的确认策略映射为 sarama 常量。
+// 取值合法性由 config.Validate 保证，因此 default 落到 local。
+func requiredAcks(value string) sarama.RequiredAcks {
+	switch value {
+	case "none":
+		return sarama.NoResponse
+	case "all":
+		return sarama.WaitForAll
+	default:
+		return sarama.WaitForLocal
+	}
+}
+
+// compression 把配置中的压缩算法映射为 sarama 常量。
+// 取值合法性由 config.Validate 保证，因此 default 落到 snappy。
+func compression(value string) sarama.CompressionCodec {
+	switch value {
+	case "none":
+		return sarama.CompressionNone
+	case "gzip":
+		return sarama.CompressionGZIP
+	case "lz4":
+		return sarama.CompressionLZ4
+	case "zstd":
+		return sarama.CompressionZSTD
+	default:
+		return sarama.CompressionSnappy
+	}
+}
+
+// PushToInput 把一条已序列化的消息投递给异步生产者。
+//
+// 参数：producer：已初始化的异步生产者；topic：目标主题；payload：已序列化的消息体。
+// 返回：无；生产者内部缓冲写满时会阻塞，形成对上游的背压。
 func PushToInput(producer sarama.AsyncProducer, topic string, payload []byte) {
 	// Produce to Kafka (For Storage/Persistence)
 	// 'payload' is already a JSON bytes containing user info & content.
 	msg := &sarama.ProducerMessage{
 		Topic: topic,
-		//Kafka is a byte logging system that deal with binary bytes stream
+		// Kafka is a byte logging system that deal with binary bytes stream
 		Value: sarama.ByteEncoder(payload),
 	}
 	producer.Input() <- msg

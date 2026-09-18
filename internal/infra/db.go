@@ -1,40 +1,38 @@
 package infra
 
 import (
-	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
+	"fmt"
+
+	"github.com/charlesAcmen/livestream-danmaku/internal/config"
 	"github.com/charlesAcmen/livestream-danmaku/internal/model"
-	"go.uber.org/zap"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
-// InitDB connect to db and return db instance
-func InitDB() *gorm.DB {
-	dsn := "root:root@tcp(127.0.0.1:3306)/danmaku_db?charset=utf8mb4&parseTime=True&loc=Local"
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+// InitDB 连接 MySQL、配置连接池并自动迁移弹幕、房间和用户表，保留已有表数据。
+//
+// 参数：cfg：MySQL 主机、凭据与连接池参数。
+// 返回：*gorm.DB：可用的 GORM 数据库对象；error：连接、取连接池或迁移失败时的错误，
+// 由调用方决定如何处理。
+func InitDB(cfg config.MySQLConfig) (*gorm.DB, error) {
+	db, err := gorm.Open(mysql.Open(cfg.DSN()), &gorm.Config{})
 	if err != nil {
-		logger.Log.Fatal("[DB INFRA]Failed to connect to database", zap.Error(err))
+		return nil, fmt.Errorf("connect to database: %w", err)
 	}
 
-	if err := db.Migrator().DropTable(&model.DanmakuMessage{}); err != nil {
-		logger.Log.Error("[DB INFRA]Drop table DanmakuMessage failed", zap.Error(err))
+	// 未显式配置连接池时 GORM 使用 database/sql 默认值，
+	// 高并发下容易在流量峰值处排队，因此这里按配置收敛。
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, fmt.Errorf("obtain database pool: %w", err)
 	}
-	if err := db.Migrator().DropTable(&model.Room{}); err != nil {
-		logger.Log.Error("[DB INFRA]Drop table Room failed", zap.Error(err))
-	}
-	if err := db.Migrator().DropTable(&model.User{}); err != nil {
-		logger.Log.Error("[DB INFRA]Drop table User failed", zap.Error(err))
-	}
+	sqlDB.SetMaxOpenConns(cfg.MaxOpenConns)
+	sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
+	sqlDB.SetConnMaxLifetime(cfg.ConnMaxLifetime)
 
 	// Auto-Migrate (Create tables if not exist)
-	if err := db.AutoMigrate(&model.DanmakuMessage{}); err != nil {
-		logger.Log.Fatal("[DB INFRA]Database table DanmakuMessage migration failed", zap.Error(err))
+	if err := db.AutoMigrate(&model.DanmakuMessage{}, &model.Room{}, &model.User{}); err != nil {
+		return nil, fmt.Errorf("auto-migrate tables: %w", err)
 	}
-	if err := db.AutoMigrate(&model.Room{}); err != nil {
-		logger.Log.Fatal("[DB INFRA]Database table Room migration failed", zap.Error(err))
-	}
-	if err := db.AutoMigrate(&model.User{}); err != nil {
-		logger.Log.Fatal("[DB INFRA]Database table User migration failed", zap.Error(err))
-	}
-	return db
+	return db, nil
 }

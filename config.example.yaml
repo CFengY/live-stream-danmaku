@@ -1,0 +1,35 @@
+# 本地覆盖层模板。
+#
+# 用法：
+#   cp config.example.yaml config.yaml
+#
+# config.yaml 已被 .gitignore 忽略，只写你想覆盖的键即可 ——
+# 未出现的键继续沿用 config.default.yaml 的值。
+#
+# 环境变量优先级最高，例如 DANMAKU_SERVER_PORT 会覆盖 server.port。
+
+# 只覆盖需要改的段落，下面是几个常见例子。
+
+# server:
+#   port: "9090"
+
+# 调试时打开 JSON 日志：
+# log:
+#   env: prod
+
+# 指向远程基础设施时：
+# mysql:
+#   host: 10.0.0.12
+#   password: your-password
+# redis:
+#   addr: 10.0.0.13:6379
+# kafka:
+#   brokers:
+#     - 10.0.0.14:9092
+#     - 10.0.0.15:9092
+
+# 压测多实例时的目标地址：
+# benchmark:
+#   hosts:
+#     - localhost:8081
+#     - localhost:8082

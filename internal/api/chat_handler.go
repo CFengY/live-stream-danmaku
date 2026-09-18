@@ -3,8 +3,10 @@
 package api
 
 import (
+	"github.com/charlesAcmen/livestream-danmaku/internal/auth"
 	"net/http"
-	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
 	"github.com/charlesAcmen/livestream-danmaku/internal/service"
@@ -15,57 +17,46 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Configure the Upgrader
-// An Upgrader converts an HTTP connection to a WebSocket connection.
-var upgrader = websocket.Upgrader{
-	// CheckOrigin allows us to customize which requests are allowed to connect.
-	// By default, the Upgrader checks if the request origin matches the host.
-	CheckOrigin: func(r *http.Request) bool {
-		// returning true means: "Allow ALL connections from ANY website or domain."
-		// WARNING: This is great for development (e.g., localhost),
-		// but can be insecure in production (CSRF: Cross-Site Request Forgery risks).
-		return true
-	},
-}
+// Default origin validation permits same-origin browser connections.
+var upgrader = websocket.Upgrader{}
 
 type ChatHandler struct {
-	service *service.ChatService
-	manager *ws.Manager
+	service  *service.ChatService
+	manager  *ws.Manager
+	sessions *ws.Sessions
 }
 
-func NewChatHandler(s *service.ChatService, m *ws.Manager) *ChatHandler {
+// NewChatHandler 创建弹幕 HTTP 和 WebSocket 处理器。
+//
+// 参数：s：弹幕业务服务；m：管理房间、客户端及广播的 WebSocket Manager；sessions：按 JWT 管理连接撤销的注册表。
+// 返回：*ChatHandler：持有业务服务和连接管理器的处理器。
+func NewChatHandler(s *service.ChatService, m *ws.Manager, sessions *ws.Sessions) *ChatHandler {
 	return &ChatHandler{
-		service: s,
-		manager: m,
+		service:  s,
+		manager:  m,
+		sessions: sessions,
 	}
 }
 
+// ConnectWebSocket 校验认证用户及房间参数，将 HTTP 升级为 WebSocket，并注册连接和启动消息收发。
+//
+// 参数：接收者 h：弹幕处理器；c：包含认证用户及 room 查询参数的 Gin 请求上下文；用户身份不从 uid/name 参数获取。
+// 返回：无 Go 返回值；未认证返回 401，房间参数错误返回 400；升级成功后持续读取消息直到连接结束，升级失败记录日志。
 func (h *ChatHandler) ConnectWebSocket(c *gin.Context) {
-	// 1. Parse user info from URL c parameters
-	// Example: ws://localhost:8081/ws?uid=1001&name=Alice&room=Live001
-	uidStr := c.Query("uid")
-	name := c.Query("name")
-	room := c.Query("room")
-
-	// Simple validation (Production needs JWT)
-	if uidStr == "" || room == "" {
-		logger.Log.Warn("[API] Rejecting connection: missing uid or room",
-			zap.String("uid", uidStr),
-			zap.String("room", room),
-		)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Missing uid or room"})
+	user, ok := currentUser(c)
+	if !ok {
+		unauthorized(c)
 		return
 	}
-
-	// 3. FIX: Convert String to Uint64
-	// ParseUint(string, base, bitSize)
-	uid, err := strconv.ParseUint(uidStr, 10, 64)
-	if err != nil {
-		logger.Log.Warn("[API] Rejecting connection: invalid uid format",
-			zap.String("uid", uidStr),
-			zap.Error(err),
-		)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid uid format, must be numeric"})
+	identityValue, _ := c.Get(authenticatedIdentityKey)
+	identity, ok := identityValue.(*auth.Identity)
+	if !ok || identity == nil {
+		unauthorized(c)
+		return
+	}
+	room := strings.TrimSpace(c.Query("room"))
+	if room == "" || utf8.RuneCountInString(room) > 50 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "room must contain 1-50 characters"})
 		return
 	}
 
@@ -80,7 +71,14 @@ func (h *ChatHandler) ConnectWebSocket(c *gin.Context) {
 	}
 
 	// 5. Create Client
-	client := ws.NewClient(uid, name, room, conn)
+	client := h.manager.NewClient(user.ID, user.Username, room, conn)
+
+	// 先登记再复查黑名单，封堵“鉴权通过后、握手注册前恰好注销”的竞态。
+	if err := h.sessions.Track(c.Request.Context(), identity, client); err != nil {
+		client.Close()
+		return
+	}
+	defer h.sessions.Untrack(identity.JTI, client)
 
 	// 6. Register to Manager
 	h.manager.Register <- client

@@ -10,9 +10,11 @@ import (
 	"time" //broadcast stats data timer
 
 	"github.com/IBM/sarama" //driver for apache Kafka clients lib
+	"github.com/charlesAcmen/livestream-danmaku/internal/config"
 	"github.com/charlesAcmen/livestream-danmaku/internal/infra"
 	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
 	"github.com/charlesAcmen/livestream-danmaku/internal/model"
+	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 )
@@ -64,31 +66,47 @@ type Manager struct {
 
 	// KafkaProducer sarama.SyncProducer
 	KafkaProducer sarama.AsyncProducer
+
+	// kafkaTopic 是弹幕持久化的目标主题，由配置注入。
+	kafkaTopic string
+
+	// 以下参数来自 config.WSConfig，构造时写入，运行期只读。
+	workerCount        int
+	broadcastInterval  time.Duration
+	onlineTTL          time.Duration
+	clientSendChanSize int
 }
 
-const (
-	BroadCastInterVal    = 3 * time.Second
-	InitClientPoolCap    = 500
-	BroadcastChanSize    = 1024
-	BroadcastJobChanSize = 1000
-	WorkerCount          = 100
-)
+// NewClient 按本实例配置的发送队列长度构造客户端。
+//
+// 参数：uid：认证用户 ID；name：用户名；room：房间号；conn：已升级的连接。
+// 返回：*Client：尚未注册到 Manager 的客户端。
+//
+// 这样 api 层不必知道 ws 的缓冲参数，构造方式仍归 ws 包管。
+func (m *Manager) NewClient(uid uint64, name, room string, conn *websocket.Conn) *Client {
+	return NewClient(uid, name, room, conn, m.clientSendChanSize)
+}
 
-func NewManager() *Manager {
+// NewManager 创建房间与连接管理器。
+//
+// 参数：cfg：广播 worker 数、各 channel 容量、广播间隔与在线心跳 TTL；
+// kafkaTopic：弹幕持久化主题；rdb：共享 Redis 客户端；producer：异步 Kafka 生产者。
+// 返回：*Manager：已按配置初始化好 channel 与复用池的管理器。
+//
+// Redis 与 Kafka 连接由调用方创建并注入，Manager 不再自建连接，
+// 这样配置来源与连接生命周期都留在 main 里。
+func NewManager(cfg config.WSConfig, kafkaTopic string, rdb *redis.Client, producer sarama.AsyncProducer) *Manager {
 	// Generate a unique ID for this server instance.
 	// In k8s, you might use os.Hostname().
 	// Here we use Hostname + Random Int to ensure uniqueness during local restarts.
 	hostname, _ := os.Hostname()
 	serverID := fmt.Sprintf("%s-%d", hostname, rand.Intn(100000))
 
-	brokers := []string{"127.0.0.1:9092"}
-	rdb := infra.InitRedisClient()
-	producer := infra.InitKafkaProducer(brokers)
 	return &Manager{
 		ServerID:   serverID,
 		Register:   make(chan *Client),
 		Unregister: make(chan *Client),
-		Broadcast:  make(chan *model.WsPacket, BroadcastChanSize), // Buffer to handle spikes
+		Broadcast:  make(chan *model.WsPacket, cfg.BroadcastChanSize), // Buffer to handle spikes
 		localLikes: make(map[string]uint64),
 		Rooms:      make(map[string]map[*Client]struct{}),
 		cancelSub:  make(map[string]context.CancelFunc),
@@ -96,13 +114,18 @@ func NewManager() *Manager {
 			New: func() interface{} {
 				// Pre-allocate a reasonable capacity
 				// It will grow automatically if needed.
-				return make([]*Client, 0, InitClientPoolCap)
+				return make([]*Client, 0, cfg.ClientPoolCap)
 			},
 		},
 		// Initialize Job Channel
-		broadcastJobChan: make(chan *BroadcastJob, BroadcastJobChanSize),
-		RedisClient:      rdb,
-		KafkaProducer:    producer,
+		broadcastJobChan:   make(chan *BroadcastJob, cfg.JobChanSize),
+		RedisClient:        rdb,
+		KafkaProducer:      producer,
+		kafkaTopic:         kafkaTopic,
+		workerCount:        cfg.WorkerCount,
+		broadcastInterval:  cfg.BroadcastInterval,
+		onlineTTL:          cfg.OnlineTTL,
+		clientSendChanSize: cfg.ClientSendChanSize,
 	}
 }
 
@@ -110,7 +133,7 @@ func NewManager() *Manager {
 func (m *Manager) Start() {
 	logger.Log.Info("[MANAGER] Multi-room Manager started")
 	m.StartWorkers()
-	statsTicker := time.NewTicker(BroadCastInterVal)
+	statsTicker := time.NewTicker(m.broadcastInterval)
 	defer statsTicker.Stop()
 
 	for {
@@ -133,7 +156,7 @@ func (m *Manager) Start() {
 
 // StartWorkers should be called inside Manager.Start()
 func (m *Manager) StartWorkers() {
-	for i := 0; i < WorkerCount; i++ {
+	for i := 0; i < m.workerCount; i++ {
 		go m.broadcastWorker()
 	}
 }
@@ -272,7 +295,7 @@ func (m *Manager) processDanmaku(roomID string, data []byte) {
 	// Async IO to Redis and Kafka
 
 	// 1. Persistence (Kafka)
-	infra.PushToInput(m.KafkaProducer, infra.DanmakuSaveTopic, data)
+	infra.PushToInput(m.KafkaProducer, m.kafkaTopic, data)
 
 	// 2. Distribution (Redis Pub/Sub)
 	// This ensures clients on other servers also receive this danmaku.
@@ -311,9 +334,8 @@ func (m *Manager) broadcastStats() {
 
 	m.mu.RUnlock()
 
-	// Decoupling: Calculate TTL here, not in infra
-	// 3s interval -> 7s TTL (Interval * 2 + 1s)
-	reportTTL := BroadCastInterVal*2 + time.Second
+	// 心跳 TTL 由配置提供，加载时已保证它大于两倍的广播间隔。
+	reportTTL := m.onlineTTL
 
 	for roomID, count := range localStats {
 		// online, likes := infra.GetRoomStats(m.RedisClient, roomID)

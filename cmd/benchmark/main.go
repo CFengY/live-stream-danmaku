@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"math/rand"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -18,6 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
+	"github.com/charlesAcmen/livestream-danmaku/internal/config"
 	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
 	"github.com/charlesAcmen/livestream-danmaku/internal/model"
 )
@@ -31,43 +33,68 @@ var (
 	expectedRecvCount int64 // Sum of (1 sent * room_size) at the moment of sending
 )
 
-// Target servers to simulate client-side load balancing.
-// The benchmark tool will distribute connections evenly among these hosts.
-var targetHosts = []string{
-	"localhost:8081",
-	"localhost:8082",
-	// "localhost:8083",
-	// "localhost:8084",
+// benchCfg 保存本次运行的压测参数。
+//
+// 在 main 里于启动任何 goroutine 之前写入，之后只读；monitor 与 runBot 直接读它，
+// 避免把六个参数层层透传。目标服务按 Round-Robin 均摊到 benchCfg.Hosts。
+var benchCfg config.BenchmarkConfig
+
+// visitedFlags 返回本次运行中被显式设置过的 flag 名集合。
+//
+// 只有显式设置过的 flag 才应覆盖配置文件：否则 flag 的默认值会盖掉配置里的值。
+func visitedFlags() map[string]bool {
+	visited := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	return visited
 }
 
-const (
-	TotalClients       = 30000                // Total concurrent connections
-	ActiveUserRatio    = 0.001                // users are "talkers", are "lurkers" (listeners)
-	AvgMessageInterval = 1 * time.Second      // On average, a talker sends a message every 10 seconds
-	RoomCapacity       = 100000               // Max users per room (to simulate multiple rooms)
-	RampUpSpeed        = 1 * time.Millisecond // Connection speed limit
-
-	ReportInterval = 10 * time.Second // Period for long-term stats
-)
-
+// main 启动携带 JWT 的 WebSocket 压测客户端，并启动统计任务。
+//
+// 参数：无函数参数；-c、-r、-token 分别覆盖配置里的 benchmark.total_clients、
+// benchmark.message_interval 与 benchmark.token（后者默认取自环境变量 DANMAKU_TOKEN）。
+// 返回：无返回值；持续执行压测，缺少 token 时记录致命日志并退出。
 func main() {
 	// 1. Parse command line flags
 	// maximum capacity is 56,460 because of non-infinite number of ports on this laptop
-	clients := flag.Int("c", TotalClients, "Number of concurrent clients")
-	rate := flag.Duration("r", AvgMessageInterval, "Danmaku sending interval per client")
+	defaultConfig := flag.String("config-default", config.DefaultPath, "默认配置层路径")
+	configPath := flag.String("config", config.OverlayPath, "本地覆盖层路径，可以不存在")
+	clients := flag.Int("c", 0, "并发连接数，覆盖配置文件里的 benchmark.total_clients")
+	rate := flag.Duration("r", 0, "每个客户端的发送间隔，覆盖配置文件")
+	token := flag.String("token", "", "所有压测连接共用的 JWT，覆盖配置文件与环境变量")
 	flag.Parse()
 
-	// 2. Initialize Logger (Development mode for colored output)
-	logger.InitLogger("dev")
+	// 配置必须先于 logger 加载：日志格式本身是配置项。
+	visited := visitedFlags()
+	cfg, err := config.Load(*defaultConfig, *configPath, visited["config"])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[BENCHMARK] 配置加载失败: %v\n", err)
+		os.Exit(1)
+	}
+	if visited["c"] {
+		cfg.Benchmark.TotalClients = *clients
+	}
+	if visited["r"] {
+		cfg.Benchmark.MessageInterval = *rate
+	}
+	if visited["token"] {
+		cfg.Benchmark.Token = *token
+	}
+	benchCfg = cfg.Benchmark
+
+	// 2. Initialize Logger
+	logger.InitLogger(cfg.Log.Env)
 	defer logger.Sync()
+	if benchCfg.Token == "" {
+		logger.Log.Fatal("Set DANMAKU_TOKEN or pass -token after logging in")
+	}
 
 	logger.Log.Info("[BENCHMARK] Starting...",
-		zap.Int("total_conns", *clients),
-		zap.Float64("active_ratio", ActiveUserRatio), // Percentage of users who actually speak
-		zap.Duration("avg_interval", *rate),          // Base interval before jitter
-		zap.Int("room_cap", RoomCapacity),            // Users per room
-		zap.Duration("report_interval", ReportInterval),
-		zap.Strings("target_servers", targetHosts),
+		zap.Int("total_conns", benchCfg.TotalClients),
+		zap.Float64("active_ratio", benchCfg.ActiveUserRatio),  // Percentage of users who actually speak
+		zap.Duration("avg_interval", benchCfg.MessageInterval), // Base interval before jitter
+		zap.Int("room_cap", benchCfg.RoomCapacity),             // Users per room
+		zap.Duration("report_interval", benchCfg.ReportInterval),
+		zap.Strings("target_servers", benchCfg.Hosts),
 	)
 
 	// 3. Start Monitor Goroutine (Prints stats every 1 second)
@@ -76,13 +103,13 @@ func main() {
 	// 4. Start Clients
 	// Use a WaitGroup to wait for all clients (though we likely run until Ctrl+C)
 	var wg sync.WaitGroup
-	wg.Add(*clients)
+	wg.Add(benchCfg.TotalClients)
 
 	// Control the startup rate to avoid "connection refused" or OS limits
-	rampUpTicker := time.NewTicker(RampUpSpeed)
+	rampUpTicker := time.NewTicker(benchCfg.RampUpSpeed)
 	defer rampUpTicker.Stop()
 
-	for i := 0; i < *clients; i++ {
+	for i := 0; i < benchCfg.TotalClients; i++ {
 		<-rampUpTicker.C // Wait a bit before starting next client
 		go func(id int) {
 			//decr counter by 1
@@ -90,9 +117,9 @@ func main() {
 
 			// Round-Robin Load Balancing
 			// ID 0 -> 8081, ID 1 -> 8082, ID 2 -> 8081...
-			host := targetHosts[id%len(targetHosts)]
+			host := benchCfg.Hosts[id%len(benchCfg.Hosts)]
 
-			runBot(host, id, *rate)
+			runBot(host, id, benchCfg.MessageInterval)
 		}(i)
 	}
 
@@ -106,7 +133,10 @@ func main() {
 	logger.Log.Info("[BENCHMARK] Stopping...")
 }
 
-// monitor prints the system throughput every second.
+// monitor 每秒统计连接与弹幕收发数量，并按 ReportInterval 输出窗口报告。
+//
+// 参数：无参数；读取压测共享的原子计数器。
+// 返回：无返回值；持续输出统计日志，预期接收量仅适用于单房间场景，差额不等同于确认丢包。
 func monitor() {
 	logger.Log.Info(
 		"[BENCHMARK] The following periodic statistics are accurate only when running with a single room.")
@@ -150,7 +180,7 @@ func monitor() {
 		)
 
 		secondsCounter++
-		if secondsCounter >= int(ReportInterval.Seconds()) {
+		if secondsCounter >= int(benchCfg.ReportInterval.Seconds()) {
 			// Calculate deltas for the current reporting window
 			winSent := currSent - winStartSent // Source messages sent in this window
 			winExp := currExp - winStartExp    // Theoretical total messages expected in this window
@@ -184,21 +214,22 @@ func monitor() {
 	}
 }
 
-// runBot simulates a single user behavior.
+// runBot 模拟单个已认证客户端，建立连接、接收广播，并按随机角色决定是否发送弹幕。
+//
+// 参数：host：目标服务的主机和端口；id：机器人序号，仅用于房间分配和日志，不是认证用户 ID；interval：发言者的平均发送间隔。
+// 返回：无返回值；连接失败或读取结束时退出，并更新连接及错误计数。
 func runBot(host string, id int, interval time.Duration) {
 	// 1. Distribute bots into different rooms based on RoomCapacity
-	roomID := fmt.Sprintf("room_%d", id/RoomCapacity)
+	roomID := fmt.Sprintf(benchCfg.RoomPrefix, id/benchCfg.RoomCapacity)
 
 	// Build WebSocket URL with authentication params
 	u := url.URL{Scheme: "ws", Host: host, Path: "/ws"}
 	q := u.Query()
-	q.Set("uid", fmt.Sprintf("%d", id))
-	q.Set("name", fmt.Sprintf("bot-%d", id))
 	q.Set("room", roomID)
 	u.RawQuery = q.Encode()
 
 	// 2. Connect to Server
-	c, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	c, _, err := websocket.DefaultDialer.Dial(u.String(), http.Header{"Authorization": []string{"Bearer " + benchCfg.Token}})
 	if err != nil {
 		atomic.AddInt64(&errorCount, 1)
 		logger.Log.Error("Dial error", zap.Error(err)) // Too noisy for benchmark
@@ -242,7 +273,7 @@ func runBot(host string, id int, interval time.Duration) {
 
 	// 3. Realistic Behavior Simulation
 	// Only a subset of users (ActiveUserRatio) will send messages.
-	isTalker := rand.Float64() < ActiveUserRatio
+	isTalker := rand.Float64() < benchCfg.ActiveUserRatio
 	if !isTalker {
 		// Lurker: Just stay online and listen (the read loop handles it)
 		<-done
@@ -272,7 +303,10 @@ func runBot(host string, id int, interval time.Duration) {
 
 var globalMsgSeq int64
 
-// sendDanmaku constructs a valid WsPacket and sends it.
+// sendDanmaku 生成带递增编号的测试弹幕并发送，成功后累计发送数和预期广播接收数。
+//
+// 参数：c：机器人 WebSocket 连接；roomID：目标房间标识。
+// 返回：无返回值；发送失败时更新错误计数并记录日志，成功入网不代表服务端已持久化。
 func sendDanmaku(c *websocket.Conn, roomID string) {
 	// 1. Create the Payload (The content)
 	seqID := atomic.AddInt64(&globalMsgSeq, 1)
@@ -299,6 +333,10 @@ func sendDanmaku(c *websocket.Conn, roomID string) {
 	atomic.AddInt64(&expectedRecvCount, atomic.LoadInt64(&connectedCount))
 }
 
+// sendLike 生成 1–20 次随机点赞并发送；当前压测主循环未启用此函数。
+//
+// 参数：c：机器人 WebSocket 连接；roomID：目标房间标识。
+// 返回：无返回值；成功时累计发送计数，失败时累计错误并记录日志。
 func sendLike(c *websocket.Conn, roomID string) {
 	count := rand.Intn(20) + 1
 

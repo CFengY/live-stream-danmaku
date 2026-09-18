@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/charlesAcmen/livestream-danmaku/internal/config"
 	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
@@ -13,8 +14,6 @@ import (
 
 // Redis Key Templates (Centralized management to avoid typos)
 const (
-	// Ensure Redis is running on localhost:6379 via Docker.
-	RedisAddr           = "127.0.0.1:6379"
 	KeyRoomPubSub       = "room:%s:pubsub"    // Channel for Redis Pub/Sub
 	KeyRoomLikes        = "room:%s:likes"     // Counter for likes
 	KeyRoomOnline       = "room:%s:online:*"  // Counter for online users of a room
@@ -23,13 +22,19 @@ const (
 	RedisCancelTimeout  = 2 * time.Second
 )
 
-func InitRedisClient() *redis.Client {
+// InitRedisClient 创建共享 Redis 客户端，启用请求上下文超时。
+//
+// 参数：cfg：Redis 地址、凭据、逻辑库与连接池大小。
+// 返回：*redis.Client：惰性连接的客户端，实际连接错误由后续命令返回。
+func InitRedisClient(cfg config.RedisConfig) *redis.Client {
 	// Initialize Redis client.
 	// Lazy loading: only create Redis client when first time trying to contact
 	rdb := redis.NewClient(&redis.Options{
-		Addr:     RedisAddr,
-		Password: "", // no password set
-		DB:       0,  // use default DB
+		Addr:                  cfg.Addr,
+		Password:              cfg.Password,
+		DB:                    cfg.DB,
+		PoolSize:              cfg.PoolSize, // 0 表示沿用 go-redis 默认值
+		ContextTimeoutEnabled: true,         // 让黑名单等操作的上下文期限约束网络等待
 	})
 	return rdb
 }

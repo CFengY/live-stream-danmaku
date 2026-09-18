@@ -10,10 +10,6 @@ import (
 	"go.uber.org/zap"
 )
 
-const (
-	SendChanSize = 4096
-)
-
 type Client struct {
 	UserID   uint64 // client id
 	Username string
@@ -27,13 +23,18 @@ type Client struct {
 	once sync.Once
 }
 
-func NewClient(uid uint64, name, room string, conn *websocket.Conn) *Client {
+// NewClient 构造一个待注册的 WebSocket 客户端。
+//
+// 参数：uid：认证用户 ID；name：用户名；room：房间号；conn：已升级的连接；
+// sendChanSize：发送队列缓冲长度，写满时该连接会被跳过而非阻塞广播 worker。
+// 返回：*Client：尚未注册到 Manager 的客户端。
+func NewClient(uid uint64, name, room string, conn *websocket.Conn, sendChanSize int) *Client {
 	return &Client{
 		UserID:   uid,
 		Username: name,
 		RoomID:   room,
 		Socket:   conn,
-		Send:     make(chan []byte, SendChanSize),
+		Send:     make(chan []byte, sendChanSize),
 		done:     make(chan struct{}),
 	}
 }
