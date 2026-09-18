@@ -231,3 +231,70 @@ func TestAuthenticationFlow(t *testing.T) {
 		}
 	}
 }
+
+// TestWebSocketSubprotocolToken 验证浏览器场景下的替代鉴权路径。
+//
+// 浏览器原生 WebSocket API 无法设置 Authorization 头，因此前端改用
+// Sec-WebSocket-Protocol 携带 JWT。这里确认握手能完成、服务端回显协议名
+// （不回显浏览器会主动断开），并且无效 token 依然被拒。
+//
+// 参数：t：Go 测试框架提供的测试上下文。
+// 返回：无返回值；通过 t 报告测试结果，使用内存用户存储和 miniredis。
+func TestWebSocketSubprotocolToken(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	logger.InitLogger("dev")
+
+	tokens, _ := auth.NewTokens(strings.Repeat("s", 32))
+	redisServer := miniredis.RunT(t)
+	redisClient := redis.NewClient(&redis.Options{
+		Addr: redisServer.Addr(), MaxRetries: -1, ContextTimeoutEnabled: true,
+	})
+	defer redisClient.Close()
+
+	users := &memoryUsers{user: &model.User{ID: 7, Username: "alice"}}
+	h := NewAuthHandler(service.NewAuthService(users), tokens, auth.NewRedisBlacklist(redisClient))
+	manager := &ws.Manager{Register: make(chan *ws.Client, 1), Unregister: make(chan *ws.Client, 1)}
+	sessions := ws.NewSessions(redisClient, auth.NewRedisBlacklist(redisClient))
+	if err := sessions.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer sessions.Close()
+
+	r := gin.New()
+	r.GET("/ws", h.RequireAuth(), NewChatHandler(nil, manager, sessions).ConnectWebSocket)
+	server := httptest.NewServer(r)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws?room=1001"
+
+	token, err := tokens.Issue(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := websocket.Dialer{Subprotocols: []string{wsBearerProtocol, token}}
+	conn, resp, err := dialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("subprotocol handshake failed: %v", err)
+	}
+	defer conn.Close()
+	if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != wsBearerProtocol {
+		t.Fatalf("handshake echoed %q, want %q", got, wsBearerProtocol)
+	}
+	if got := conn.Subprotocol(); got != wsBearerProtocol {
+		t.Fatalf("negotiated subprotocol %q, want %q", got, wsBearerProtocol)
+	}
+	select {
+	case client := <-manager.Register:
+		if client.UserID != 7 || client.Username != "alice" {
+			t.Fatalf("identity = %d/%s, want 7/alice", client.UserID, client.Username)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("client registered via subprotocol was not accepted")
+	}
+
+	// 子协议里的 token 同样要验签，无效值必须在升级前被拒。
+	bad := websocket.Dialer{Subprotocols: []string{wsBearerProtocol, "not-a-token"}}
+	if conn, _, err := bad.Dial(wsURL, nil); err == nil {
+		conn.Close()
+		t.Fatal("invalid subprotocol token accepted")
+	}
+}

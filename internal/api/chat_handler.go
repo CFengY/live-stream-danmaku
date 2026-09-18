@@ -17,8 +17,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Default origin validation permits same-origin browser connections.
-var upgrader = websocket.Upgrader{}
+// upgrader 使用默认的同源校验，只允许同源浏览器连接。
+//
+// Subprotocols 必须登记 wsBearerProtocol：浏览器用子协议携带 JWT 时会要求服务端
+// 在握手响应里回显其中一项，否则会主动断开连接。
+var upgrader = websocket.Upgrader{Subprotocols: []string{wsBearerProtocol}}
 
 type ChatHandler struct {
 	service  *service.ChatService

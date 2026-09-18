@@ -142,6 +142,7 @@
 │   ├── config/          # 配置加载与校验 (Viper + YAML)
 │   ├── infra/           # 基础设施 (Redis / Kafka / MySQL 初始化)
 │   └── logger/          # Zap 日志 (dev 彩色 / prod JSON)
+├── web/                 # 浏览器前端 (React + Vite)，见下文「前端」
 ├── config.default.yaml  # 默认配置层，随仓库提交
 ├── config.example.yaml  # 本地覆盖层模板
 ├── docker-compose.yaml  # 一键启动 Redis + MySQL + Zookeeper + Kafka
@@ -256,6 +257,26 @@ go run ./cmd/benchmark -c 60000 -r 1s
 # Kafka 纯写入吞吐压测
 go run ./cmd/benchmark/kafka
 ```
+
+---
+
+## 🖥️ 前端
+
+`web/` 是一个 React + Vite 的单页应用，直接在浏览器里进房间、发弹幕、点赞。
+
+```bash
+cd web
+npm install
+npm run dev          # http://localhost:5173
+```
+
+### 界面
+
+![alt text](image/登陆界面.png)
+
+![alt text](image/直播界面1.png)
+
+![alt text](image/直播界面2.png)
 
 ---
 
@@ -395,6 +416,7 @@ broadcastToLocalClients (TypeStats)
 
 - [x] 用户注册、登录、JWT 鉴权接入
 - [x] 配置文件化（Viper / YAML）
+- [x] 浏览器前端（React + Vite，子协议携带 JWT）
 - [ ] Kubernetes 部署 + HPA 弹性伸缩
 - [ ] 弹幕敏感词过滤
 - [ ] WebSocket 压缩扩展 (permessage-deflate)
@@ -430,6 +452,12 @@ curl -i http://localhost:8080/api/v1/users/me \
 ```
 
 客户端与 WebSocket benchmark 从 `DANMAKU_TOKEN` 读取 token，也支持 `-token`；
-Kafka 压测直接访问 Kafka，不需要 JWT。浏览器原生 WebSocket API 无法设置
-Authorization 请求头，浏览器客户端需另行接入短期连接票据或安全 Cookie 方案。
-部署时使用 HTTPS/WSS。
+Kafka 压测直接访问 Kafka，不需要 JWT。
+
+浏览器原生 WebSocket API 无法设置 Authorization 请求头，因此额外支持用
+`Sec-WebSocket-Protocol` 携带 token：前端 `new WebSocket(url, ['bearer', token])`，
+服务端从同名请求头读取并**在握手响应里回显 `bearer`**（不回显浏览器会主动断开）。
+两条路径共用同一套验签、黑名单与用户校验。HTTP 接口仍只接受 Authorization 头。
+
+注意 token 出现在子协议头里，可能进入网关或代理的访问日志，其暴露面与 URL 参数类似；
+接入真实网关前建议改用一次性短期票据。部署时使用 HTTPS/WSS。

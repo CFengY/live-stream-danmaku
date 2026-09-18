@@ -16,6 +16,12 @@ import (
 const authenticatedUserKey = "authenticatedUser"
 const authenticatedIdentityKey = "authenticatedIdentity"
 
+// wsBearerProtocol 是浏览器 WebSocket 用来携带 JWT 的子协议名。
+// 原生 WebSocket API 无法设置 Authorization 头，前端改用
+// new WebSocket(url, [wsBearerProtocol, token]) 传递；服务端读取同名请求头，
+// 并在握手响应里回显该协议名，否则浏览器会主动断开。
+const wsBearerProtocol = "bearer"
+
 type AuthHandler struct {
 	service   *service.AuthService
 	tokens    *auth.Tokens
@@ -167,17 +173,41 @@ func (h *AuthHandler) Me(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"user": user})
 }
 
+// bearerToken 从请求中提取 JWT，支持两种携带方式。
+//
+// 首选 Authorization: Bearer <token>；浏览器原生 WebSocket API 无法设置请求头，
+// 因此额外接受 Sec-WebSocket-Protocol: bearer, <token>，由前端
+// new WebSocket(url, ["bearer", token]) 产生。JWT 的字符集是合法的子协议名，
+// 不会触发浏览器的协议名校验。
+//
+// 参数：c：当前请求上下文。
+// 返回：string：提取到的 JWT；两种方式都没有时返回空字符串。
+func bearerToken(c *gin.Context) string {
+	if parts := strings.Fields(c.GetHeader("Authorization")); len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+		return parts[1]
+	}
+	// 该头的值是逗号分隔的协议名列表，跳过协议名本身，其余即为 token。
+	for _, part := range strings.Split(c.GetHeader("Sec-WebSocket-Protocol"), ",") {
+		value := strings.TrimSpace(part)
+		if value == "" || strings.EqualFold(value, wsBearerProtocol) {
+			continue
+		}
+		return value
+	}
+	return ""
+}
+
 // verifyRequestToken 读取并验证请求中的 JWT，不查询用户或黑名单，供鉴权和幂等注销复用。
 //
-// 参数：接收者 h：认证处理器；c：包含 Authorization 请求头的 Gin 上下文。
+// 参数：接收者 h：认证处理器；c：包含 Authorization 或 Sec-WebSocket-Protocol 的 Gin 上下文。
 // 返回：*auth.Identity：验签后的用户和 token 信息；bool：成功为 true，失败为 false 并输出 HTTP 401。
 func (h *AuthHandler) verifyRequestToken(c *gin.Context) (*auth.Identity, bool) {
-	parts := strings.Fields(c.GetHeader("Authorization"))
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+	raw := bearerToken(c)
+	if raw == "" {
 		unauthorized(c)
 		return nil, false
 	}
-	identity, err := h.tokens.Verify(parts[1])
+	identity, err := h.tokens.Verify(raw)
 	if err != nil {
 		unauthorized(c)
 		return nil, false

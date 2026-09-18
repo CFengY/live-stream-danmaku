@@ -1,0 +1,148 @@
+/* ─────────────────────────────────────────────────────────────
+   设计令牌
+   ─────────────────────────────────────────────────────────────
+   整个视口是一台监视器。舞台是最深的黑（视频的黑电平），机身外壳比它
+   亮一档——注意这个明暗关系是反的：通常内容区比外壳亮。这里反过来，
+   让弹幕成为画面上唯一的光。
+
+   全场只有一个饱和色 tally，只用于"上播"这件事。其余全部是明度刻度。
+   ───────────────────────────────────────────────────────────── */
+
+:root {
+  /* 明度刻度：由深到浅 */
+  --stage: #06080b; /* 舞台，视频黑电平 */
+  --chassis: #0f1319; /* 机身外壳，比舞台亮一档 */
+  --panel: #131820; /* 外壳上的浮起面，如输入栏 */
+  --hairline: #1e242d; /* 描边、分隔线 */
+  --hairline-lift: #2b333e;
+
+  /* 文字 */
+  --signal: #e8edf3; /* 主文字、弹幕 */
+  --dust: #6e7987; /* 标签、次级文字 */
+  --dust-lift: #98a2ae; /* 需要读的次级文字 */
+
+  /* 唯一的饱和色 */
+  --tally: #ff3b30;
+  --tally-dim: #7a1d18;
+
+  /* 弹幕 */
+  --danmaku: #eef2f7;
+  --danmaku-own: #ffffff;
+
+  /* ── 字体 ───────────────────────────────────────────────
+     中文走系统字体栈：各平台的原生中文字体在自家平台上的渲染质量
+     优于任何 webfont，也省下数 MB 的 CJK 字体下载。
+     拉丁文与数字用 IBM Plex Mono —— 仪表盘的声音。 */
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-cjk: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Source Han Sans SC",
+    "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+
+  /* ── 字号 ───────────────────────────────────────────────
+     OSD 的刻度习惯：标签极小、宽字距；读数大、紧字距。 */
+  --fs-label: 10px; /* 读数标签，永远配宽字距 */
+  --fs-meta: 12px; /* 辅助信息 */
+  --fs-body: 14px; /* 正文、表单 */
+  --fs-danmaku: 17px; /* 弹幕 */
+  --fs-readout: 20px; /* 常规读数 */
+  --fs-readout-lg: 30px; /* 主读数：在线、点赞 */
+  --fs-title: clamp(26px, 4.2vw, 38px);
+
+  /* ── 间距 ─────────────────────────────────────────────── */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+
+  /* ── 动效 ─────────────────────────────────────────────── */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--chassis);
+  color: var(--signal);
+  font-family: var(--font-cjk);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden; /* 监视器不滚动，滚动发生在面板内部 */
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: none;
+}
+
+/* 键盘焦点必须可见。默认 outline 在深色上偏暗，换成 signal 色。 */
+:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+/* 数值一律等宽并锁定数字宽度：读数跳动时不该左右晃。 */
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* OSD 标签：极小、宽字距、全大写（拉丁）。这是结构装置，
+   不是装饰——每一处读数都由"标签 + 值"构成。 */
+.label {
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--dust);
+  white-space: nowrap;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 尊重系统的减弱动效设置。弹幕本身的位移是内容不是装饰，
+   但入场扫描、空闲漂移、呼吸这类氛围动效必须停掉。 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
