@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/auth"
-	"github.com/charlesAcmen/livestream-danmaku/internal/model"
-	"github.com/charlesAcmen/livestream-danmaku/internal/repo"
-	"github.com/charlesAcmen/livestream-danmaku/internal/service"
+	"github.com/CFengY/livestream-danmaku/internal/auth"
+	"github.com/CFengY/livestream-danmaku/internal/model"
+	"github.com/CFengY/livestream-danmaku/internal/repo"
+	"github.com/CFengY/livestream-danmaku/internal/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )

@@ -3,9 +3,9 @@ package infra
 import (
 	"fmt"
 
+	"github.com/CFengY/livestream-danmaku/internal/config"
+	"github.com/CFengY/livestream-danmaku/internal/logger"
 	"github.com/IBM/sarama"
-	"github.com/charlesAcmen/livestream-danmaku/internal/config"
-	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
 	"go.uber.org/zap"
 )
 

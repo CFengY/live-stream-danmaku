@@ -19,9 +19,9 @@ import (
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/config"
-	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
-	"github.com/charlesAcmen/livestream-danmaku/internal/model"
+	"github.com/CFengY/livestream-danmaku/internal/config"
+	"github.com/CFengY/livestream-danmaku/internal/logger"
+	"github.com/CFengY/livestream-danmaku/internal/model"
 )
 
 // Metrics (Atomic counters for thread-safety)

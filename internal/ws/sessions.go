@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/auth"
+	"github.com/CFengY/livestream-danmaku/internal/auth"
 	"github.com/redis/go-redis/v9"
 )
 

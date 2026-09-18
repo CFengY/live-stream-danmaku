@@ -3,14 +3,14 @@
 package api
 
 import (
-	"github.com/charlesAcmen/livestream-danmaku/internal/auth"
+	"github.com/CFengY/livestream-danmaku/internal/auth"
 	"net/http"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
-	"github.com/charlesAcmen/livestream-danmaku/internal/service"
-	"github.com/charlesAcmen/livestream-danmaku/internal/ws"
+	"github.com/CFengY/livestream-danmaku/internal/logger"
+	"github.com/CFengY/livestream-danmaku/internal/service"
+	"github.com/CFengY/livestream-danmaku/internal/ws"
 	"go.uber.org/zap"
 
 	"github.com/gin-gonic/gin"

@@ -38,3 +38,7 @@ profile.out
 
 # --- 如果你以后用到 vendor 模式 ---
 vendor/
+
+
+#其他
+.codegraph

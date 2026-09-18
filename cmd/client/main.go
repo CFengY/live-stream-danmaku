@@ -10,9 +10,9 @@ import (
 	"os"        // operating system functions
 	"os/signal" // handle signals
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/config"
-	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
-	"github.com/charlesAcmen/livestream-danmaku/internal/model"
+	"github.com/CFengY/livestream-danmaku/internal/config"
+	"github.com/CFengY/livestream-danmaku/internal/logger"
+	"github.com/CFengY/livestream-danmaku/internal/model"
 	"github.com/gorilla/websocket" // websocket library
 	"go.uber.org/zap"
 )

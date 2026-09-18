@@ -9,11 +9,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/CFengY/livestream-danmaku/internal/config"
+	"github.com/CFengY/livestream-danmaku/internal/infra"
+	"github.com/CFengY/livestream-danmaku/internal/logger"
+	"github.com/CFengY/livestream-danmaku/internal/model"
 	"github.com/IBM/sarama"
-	"github.com/charlesAcmen/livestream-danmaku/internal/config"
-	"github.com/charlesAcmen/livestream-danmaku/internal/infra"
-	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
-	"github.com/charlesAcmen/livestream-danmaku/internal/model"
 	"go.uber.org/zap"
 )
 

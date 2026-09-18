@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"sync"
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
-	"github.com/charlesAcmen/livestream-danmaku/internal/model" //database structures
+	"github.com/CFengY/livestream-danmaku/internal/logger"
+	"github.com/CFengY/livestream-danmaku/internal/model" //database structures
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 )

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/model"
+	"github.com/CFengY/livestream-danmaku/internal/model"
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 )

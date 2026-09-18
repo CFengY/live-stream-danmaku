@@ -1,4 +1,4 @@
-module github.com/charlesAcmen/livestream-danmaku
+module github.com/CFengY/livestream-danmaku
 
 go 1.25.0
 

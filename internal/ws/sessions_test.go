@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CFengY/livestream-danmaku/internal/auth"
 	"github.com/alicebob/miniredis/v2"
-	"github.com/charlesAcmen/livestream-danmaku/internal/auth"
 	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
 )

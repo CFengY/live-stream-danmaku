@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/logger"
+	"github.com/CFengY/livestream-danmaku/internal/logger"
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/model"
+	"github.com/CFengY/livestream-danmaku/internal/model"
 	"go.uber.org/zap"
 )
 

@@ -3,8 +3,8 @@ package infra
 import (
 	"fmt"
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/config"
-	"github.com/charlesAcmen/livestream-danmaku/internal/model"
+	"github.com/CFengY/livestream-danmaku/internal/config"
+	"github.com/CFengY/livestream-danmaku/internal/model"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )

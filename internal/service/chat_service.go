@@ -3,8 +3,8 @@ package service
 import (
 	"time"
 
-	"github.com/charlesAcmen/livestream-danmaku/internal/model"
-	"github.com/charlesAcmen/livestream-danmaku/internal/repo"
+	"github.com/CFengY/livestream-danmaku/internal/model"
+	"github.com/CFengY/livestream-danmaku/internal/repo"
 )
 
 // ChatService handles business logic for chat.
