@@ -110,6 +110,10 @@ func main() {
 	// Manually attach Recovery middleware (Critical for preventing server crash on panic)
 	r.Use(gin.Recovery())
 
+	// 健康检查仅在依赖初始化完成并开始监听后可访问。
+	// 匿名处理函数：c 是 Gin 请求上下文；无返回值，输出进程就绪状态。
+	r.GET("/healthz", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
+
 	// WebSocket Route
 	r.POST("/api/v1/auth/register", authHandler.Register)
 	r.POST("/api/v1/auth/login", authHandler.Login)
