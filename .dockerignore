@@ -1,0 +1,14 @@
+# 镜像只装 Go 服务端，前端与开发产物都不需要进构建上下文。
+web/
+.git/
+.codegraph/
+.vscode/
+
+# 本地覆盖层属于运行时才挂载的东西，不进镜像。
+config.yaml
+config.example.yaml
+
+docker-compose.yaml
+README.md
+
+live-stream-danmaku.tar

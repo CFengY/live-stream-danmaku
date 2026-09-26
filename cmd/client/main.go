@@ -5,6 +5,7 @@ import (
 	"encoding/json" //serilize and deserilize danmaku messages
 	"flag"          // command line arguments
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"   // parse url
 	"os"        // operating system functions
@@ -54,6 +55,7 @@ func sendPacket(c *websocket.Conn, msgType int, data interface{}) {
 func main() {
 	defaultConfig := flag.String("config-default", config.DefaultPath, "默认配置层路径")
 	configPath := flag.String("config", config.OverlayPath, "本地覆盖层路径，可以不存在")
+	host := flag.String("host", "", "服务端主机名，覆盖配置文件里的 client.host")
 	port := flag.String("port", "", "服务端端口，覆盖配置文件里的 client.port")
 	room := flag.String("room", "", "房间号，覆盖配置文件里的 client.room")
 	token := flag.String("token", "", "JWT，覆盖配置文件与环境变量")
@@ -65,6 +67,9 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[CLIENT] 配置加载失败: %v\n", err)
 		os.Exit(1)
+	}
+	if visited["host"] {
+		cfg.Client.Host = *host
 	}
 	if visited["port"] {
 		cfg.Client.Port = *port
@@ -85,7 +90,7 @@ func main() {
 
 	// 1. server address
 	//Scheme: protocol, Host: server address, Path: route
-	u := url.URL{Scheme: "ws", Host: "127.0.0.1:" + cfg.Client.Port, Path: "/ws"}
+	u := url.URL{Scheme: "ws", Host: net.JoinHostPort(cfg.Client.Host, cfg.Client.Port), Path: "/ws"}
 	q := u.Query()
 	q.Set("room", cfg.Client.Room)
 	u.RawQuery = q.Encode()

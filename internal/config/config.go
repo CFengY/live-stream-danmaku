@@ -145,6 +145,9 @@ type WSConfig struct {
 
 // ClientConfig 是交互式 CLI 客户端的默认值。
 type ClientConfig struct {
+	// Host 是服务端主机名。默认为本机；在容器里 127.0.0.1 指向容器自身，
+	// 需要改成服务名（例如 compose 里的 server）。
+	Host string `mapstructure:"host"`
 	Port string `mapstructure:"port"`
 	Room string `mapstructure:"room"`
 	// Token 默认取自环境变量 DANMAKU_TOKEN，也可被 -token 覆盖。

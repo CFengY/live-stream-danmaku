@@ -1,0 +1,19 @@
+# Docker 覆盖层，由 docker-compose.yaml 挂到容器里的 /app/config.yaml。
+#
+# 容器里的 127.0.0.1 指的是容器自己，config.default.yaml 里那套本机地址
+# 在容器之间连不通，所以这里把它们改成 compose 的服务名。
+# 只写需要改的键，其余继续沿用默认层。
+
+mysql:
+  host: mysql
+
+redis:
+  addr: redis:6379
+
+kafka:
+  brokers:
+    - kafka:9092
+
+# client 角色跑在独立容器里，目标主机不再是本机。
+client:
+  host: server

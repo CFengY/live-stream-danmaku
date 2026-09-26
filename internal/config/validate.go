@@ -158,7 +158,10 @@ func (c WSConfig) validate() []error {
 }
 
 func (c ClientConfig) validate() []error {
-	return requireNonEmpty("client.port", c.Port)
+	var problems []error
+	problems = append(problems, requireNonEmpty("client.host", c.Host)...)
+	problems = append(problems, requireNonEmpty("client.port", c.Port)...)
+	return problems
 }
 
 func (c BenchmarkConfig) validate() []error {
