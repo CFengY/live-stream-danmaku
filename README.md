@@ -278,6 +278,170 @@ npm run dev          # http://localhost:5173
 
 ![alt text](image/直播界面2.png)
 
+### 部署
+
+前端不需要容器，也不需要额外的 nginx——目标机器上的全局 nginx 直接托管构建产物。
+已经有反向代理了，再套一层 nginx 容器只会多一跳、多一个要维护的进程。
+
+```bash
+cd web
+
+# 路径前缀是编译进产物的，必须在构建时指定
+VITE_BASE=/danmaku/ npm run build
+
+# 打成压缩包方便传到服务器
+tar czf danmaku-web.tar.gz -C dist .
+```
+
+传到服务器后解到某个目录（下面以 `/srv/danmaku/web` 为例）：
+
+```bash
+sudo mkdir -p /srv/danmaku/web
+sudo tar xzf danmaku-web.tar.gz -C /srv/danmaku/web
+```
+
+**`VITE_BASE` 决定产物里资源引用的路径**，构建成 `/danmaku/` 就只能挂在 `/danmaku/` 下，
+反过来也一样。换前缀必须重新构建，改 nginx 配置是没用的。
+
+### 接全局 nginx
+
+下面是一份可以直接抄的完整配置。假设：域名 `example.com`，路径前缀 `/danmaku/`，
+静态文件在 `/srv/danmaku/web`，后端容器名 `danmaku_server`，
+全局 nginx 与它同在 `live-stream-danmaku-main_global-network`。
+
+```nginx
+# ── 放在 http 块里（和 server 平级）────────────────────────────────
+# WebSocket 升级头：普通请求给 close，升级请求给 upgrade
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name example.com;
+    # ssl_certificate / ssl_certificate_key 按你的证书补全
+
+    # Docker 内置 DNS。配合下面 proxy_pass 里的变量使用：这样 nginx 在
+    # 「请求到达时」才解析上游，而不是启动时解析一次就把 IP 缓存住。
+    #
+    # 不这么写的话（直接 proxy_pass http://danmaku_server:8080/），后端容器
+    # 没起来时 nginx 会拒绝启动或重载——而你这一台 nginx 代理着所有项目，
+    # 一个项目的容器没起就把它整个拖下水，机器重启后尤其容易撞上。
+    resolver 127.0.0.11 valid=10s ipv6=off;
+
+    # ── 静态：直接读磁盘，不经过任何上游容器 ──────────────────────
+    # alias 把 location 里的 /danmaku/ 换成 /srv/danmaku/web/：
+    #   /danmaku/assets/x.js -> /srv/danmaku/web/assets/x.js
+    location /danmaku/ {
+        alias /srv/danmaku/web/;
+        try_files $uri $uri/ /danmaku/index.html;
+    }
+
+    # 构建产物带内容哈希，可以长缓存
+    location /danmaku/assets/ {
+        alias /srv/danmaku/web/assets/;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    # 裸前缀补斜杠，否则 /danmaku 会 404
+    location = /danmaku {
+        return 301 $scheme://$http_host/danmaku/;
+    }
+
+    # ── API ──────────────────────────────────────────────────────
+    location /danmaku/api/ {
+        set $danmaku_backend http://danmaku_server:8080;
+        # 用了变量，nginx 就不会自动替换 location 前缀，得手动剥掉 /danmaku
+        rewrite ^/danmaku(/api/.*)$ $1 break;
+        proxy_pass $danmaku_backend$uri$is_args$args;
+
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # ── WebSocket ────────────────────────────────────────────────
+    location /danmaku/ws {
+        set $danmaku_backend http://danmaku_server:8080;
+        rewrite ^/danmaku(/ws)$ $1 break;
+        proxy_pass $danmaku_backend$uri$is_args$args;
+
+        proxy_http_version 1.1;
+        # 协议升级的三个头，缺一不可
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # 默认 60 秒的读超时会掐断闲置的长连接
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # ── 下一个项目 ────────────────────────────────────────────────
+    # location /other/ { alias /srv/other/web/; try_files $uri $uri/ /other/index.html; }
+}
+```
+
+#### 三个容易踩的点
+
+**`Host` 必须用 `$http_host`，不能省也不能换成 `$host`。**
+后端用 Gorilla 的默认同源校验，拿 `Origin` 的 host 和请求的 `Host` 比对。nginx 的默认值
+是 `$proxy_host`（也就是 `danmaku_server`），对不上就**握手被拒**，而浏览器只会报一个
+笼统的连接失败，看不到原因。用 `$http_host` 而不是 `$host` 是因为后者会丢掉端口，
+非 443 端口部署时同样对不上。
+
+**重定向也要写 `$http_host`。** `return 301 /danmaku/` 这种相对写法，nginx 拼绝对地址时
+用的是 `$host`，端口会丢，跳到错误的地址。
+
+**上游用 `container_name`，不要用服务名。** `danmaku_server` 是 `docker-compose.yaml` 里
+写死的容器名。**别用 `server` 这种服务名**——你的 nginx 同时接入所有项目的网络，
+多个项目都会有叫 `server` 的服务，会撞。
+
+#### 全局 nginx 接入本项目网络
+
+```yaml
+# 全局 nginx 自己的 compose
+services:
+  nginx:
+    image: nginx:1.28-alpine
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # 关键：上面 alias 里的路径指的是「容器内」的路径，
+      # 所以静态目录必须挂进 nginx 容器，光放在宿主机上是不够的。
+      - /srv/danmaku/web:/srv/danmaku/web:ro
+    networks:
+      - danmaku
+      # - 其他项目...
+
+networks:
+  danmaku:
+    # 网络名是 <compose 项目名>_global-network，用 docker network ls 确认真实名字
+    name: live-stream-danmaku-main_global-network
+    external: true
+```
+
+`resolver 127.0.0.11` 是 Docker 内置 DNS，**只在容器里、且只在自定义网络（非默认 bridge）上有效**。
+nginx 跑在宿主机上的话要换成宿主机的 DNS 地址；跑在默认 bridge 网络上的话容器名压根解析不了，
+必须用自定义网络。
+
+#### 静态目录的权限
+
+nginx 的 worker 进程（通常是 `nginx` 或 `www-data`）要能读到 `/srv/danmaku/web`。
+解包后确认一下：
+
+```bash
+sudo chmod -R a+rX /srv/danmaku/web
+```
+
+关键是路径上**每一级目录**对其他用户都有 `x`（可进入）权限，少一级就是 403——
+这个报错不会告诉你是哪一级的问题，只能逐级 `namei -l /srv/danmaku/web/index.html` 检查。
+
 ---
 
 ## ⚙️ 配置文件

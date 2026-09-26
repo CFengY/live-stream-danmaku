@@ -85,7 +85,8 @@ export class RoomConnection {
     this.events.onStatus(this.attempt === 0 ? 'connecting' : 'reconnecting')
 
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-    const url = `${scheme}://${location.host}/ws?room=${encodeURIComponent(this.room)}`
+    // BASE_URL 由 Vite 按部署的 base 注入：根路径时是 '/'，子路径时是 '/danmaku/'。
+    const url = `${scheme}://${location.host}${import.meta.env.BASE_URL}ws?room=${encodeURIComponent(this.room)}`
 
     let socket: WebSocket
     try {

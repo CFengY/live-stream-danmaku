@@ -69,7 +69,14 @@ services:
   #   - DANMAKU_ROLE 是 docker compose run 的兜底——run 会用命令行参数
   #     覆盖 command，角色名会丢，只能靠这个变量补回来。
   server:
-    build: .
+    build:
+      context: .
+      args:
+        # 基础镜像可换，方便指向镜像加速器。放在 .env 里即可（.env 已被忽略）：
+        #   GO_IMAGE=docker.1ms.run/library/golang:1.27-alpine
+        #   RUNTIME_IMAGE=docker.1ms.run/library/alpine:3.20
+        GO_IMAGE: ${GO_IMAGE:-golang:1.27-alpine}
+        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-alpine:3.20}
     image: danmaku:local
     container_name: danmaku_server
     command: ["server"]
@@ -94,7 +101,11 @@ services:
       - global-network
 
   consumer:
-    build: .
+    build:
+      context: .
+      args:
+        GO_IMAGE: ${GO_IMAGE:-golang:1.27-alpine}
+        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-alpine:3.20}
     image: danmaku:local
     container_name: danmaku_consumer
     command: ["consumer"]
@@ -114,7 +125,11 @@ services:
   # 交互式 CLI，不是常驻服务，因此放在 cli profile 里，
   # 普通的 docker compose up -d 不会拉起它。
   client:
-    build: .
+    build:
+      context: .
+      args:
+        GO_IMAGE: ${GO_IMAGE:-golang:1.27-alpine}
+        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-alpine:3.20}
     image: danmaku:local
     container_name: danmaku_client
     command: ["client"]

@@ -26,10 +26,14 @@ export class ApiError extends Error {
 /** status 为 0 表示请求根本没发出去（后端没起、代理不通）。 */
 export const NETWORK_STATUS = 0
 
+// 部署在子路径下时（如 /danmaku/），请求也要带同样的前缀。
+// 由 Vite 按 base 在构建时注入，根路径部署时就是 '/'。
+const BASE = import.meta.env.BASE_URL
+
 async function request<T>(path: string, init: RequestInit): Promise<T> {
   let response: Response
   try {
-    response = await fetch(path, init)
+    response = await fetch(`${BASE}${path}`, init)
   } catch {
     throw new ApiError('连不上服务器', NETWORK_STATUS)
   }
@@ -50,15 +54,15 @@ const jsonInit = (body: unknown): RequestInit => ({
 })
 
 export function register(username: string, password: string): Promise<{ user: User }> {
-  return request('/api/v1/auth/register', jsonInit({ username, password }))
+  return request('api/v1/auth/register', jsonInit({ username, password }))
 }
 
 export function login(username: string, password: string): Promise<LoginResult> {
-  return request('/api/v1/auth/login', jsonInit({ username, password }))
+  return request('api/v1/auth/login', jsonInit({ username, password }))
 }
 
 export function logout(token: string): Promise<void> {
-  return request('/api/v1/auth/logout', {
+  return request('api/v1/auth/logout', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
   })
@@ -66,7 +70,7 @@ export function logout(token: string): Promise<void> {
 
 /** 用来判断一张 token 是否还有效；失效返回 401。 */
 export function me(token: string): Promise<{ user: User }> {
-  return request('/api/v1/users/me', { headers: { Authorization: `Bearer ${token}` } })
+  return request('api/v1/users/me', { headers: { Authorization: `Bearer ${token}` } })
 }
 
 /**
