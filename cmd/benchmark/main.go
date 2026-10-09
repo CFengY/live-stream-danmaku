@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"math/rand"
 	"net/http"
 	"net/url"
@@ -248,10 +250,22 @@ func runBot(host string, id int, interval time.Duration) {
 	done := make(chan struct{})
 
 	// 3. Start Read Loop (Consume and discard messages to keep connection alive)
+	//
+	// 两个要点，都是为了让压测测的是服务端而不是它自己：
+	//   - 不用 c.ReadMessage()：它内部是 io.ReadAll，每条消息都新分配一块缓冲，
+	//     5000 连接跑起来之后这些分配本身就会成为瓶颈。
+	//   - 服务端会把多条弹幕合并进同一帧（见 internal/ws/client.go 的写合并），
+	//     帧内用换行分隔，所以按 \n 切开逐条计数。
 	go func() {
 		defer close(done)
+		buf := make([]byte, 0, 1024)
+		// 只需要判别类型。用一个只有 Type 的结构体解析，避开 WsPacket 里
+		// RawMessage 对 Data 的整块拷贝——那是每条消息一次分配。
+		var probe struct {
+			Type int `json:"type"`
+		}
 		for {
-			_, message, err := c.ReadMessage()
+			_, reader, err := c.NextReader()
 			if err != nil {
 				atomic.AddInt64(&errorCount, 1)
 				logger.Log.Warn("[BENCHMARK] Read loop exited due to error",
@@ -260,14 +274,21 @@ func runBot(host string, id int, interval time.Duration) {
 				c.Close()
 				return
 			}
-			var packet model.WsPacket
-			if err := json.Unmarshal(message, &packet); err == nil {
-				if packet.Type == model.TypeDanmaku {
+			buf, err = readFrame(reader, buf)
+			if err != nil {
+				atomic.AddInt64(&errorCount, 1)
+				c.Close()
+				return
+			}
+			for _, line := range bytes.Split(buf, frameDelimiter) {
+				if len(line) == 0 {
+					continue
+				}
+				if err := json.Unmarshal(line, &probe); err == nil && probe.Type == model.TypeDanmaku {
 					//more accurate loss calculation
 					atomic.AddInt64(&msgRecvCount, 1)
 				}
 			}
-			// atomic.AddInt64(&msgRecvCount, 1)
 		}
 	}()
 
@@ -358,4 +379,33 @@ func sendLike(c *websocket.Conn, roomID string) {
 	}
 
 	atomic.AddInt64(&msgSentCount, 1)
+}
+
+// frameDelimiter 与服务端写合并用的分隔符对应，见 internal/ws/client.go。
+var frameDelimiter = []byte{'\n'}
+
+// readFrame 把一帧完整读进 buf，并复用它的底层数组。
+//
+// 参数：r：帧读取器；buf：上次用过的缓冲，可以为 nil。
+// 返回：[]byte：本帧内容，与传入的 buf 共享底层数组；error：读取失败时的错误。
+//
+// 用它替代 conn.ReadMessage()：后者内部是 io.ReadAll，每条消息都新分配一块，
+// 压测跑满之后分配和 GC 会成为压测工具自身的瓶颈。
+func readFrame(r io.Reader, buf []byte) ([]byte, error) {
+	buf = buf[:0]
+	for {
+		if len(buf) == cap(buf) {
+			grown := make([]byte, len(buf), cap(buf)*2+64)
+			copy(grown, buf)
+			buf = grown
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			return buf, nil
+		}
+		if err != nil {
+			return buf, err
+		}
+	}
 }

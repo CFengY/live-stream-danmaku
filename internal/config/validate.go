@@ -141,6 +141,8 @@ func (c WSConfig) validate() []error {
 	problems = append(problems, positive("ws.broadcast_chan_size", c.BroadcastChanSize)...)
 	problems = append(problems, positive("ws.job_chan_size", c.JobChanSize)...)
 	problems = append(problems, positive("ws.client_send_chan_size", c.ClientSendChanSize)...)
+	problems = append(problems, positive("ws.write_batch_max", c.WriteBatchMax)...)
+	problems = append(problems, positive("ws.publish_batch_max", c.PublishBatchMax)...)
 	problems = append(problems, positive("ws.sub_ready_timeout", c.SubReadyTimeout)...)
 	problems = append(problems, positive("ws.reconcile_interval", c.ReconcileInterval)...)
 	if c.ClientPoolCap < 0 {

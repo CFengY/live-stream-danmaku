@@ -139,8 +139,14 @@ type WSConfig struct {
 	JobChanSize        int           `mapstructure:"job_chan_size"`
 	ClientPoolCap      int           `mapstructure:"client_pool_cap"`
 	ClientSendChanSize int           `mapstructure:"client_send_chan_size"`
-	SubReadyTimeout    time.Duration `mapstructure:"sub_ready_timeout"`
-	ReconcileInterval  time.Duration `mapstructure:"reconcile_interval"`
+	// WriteBatchMax 是单个客户端一次写最多合并的弹幕条数。
+	// 一条一次写的话，系统调用数会随连接数线性放大。
+	WriteBatchMax int `mapstructure:"write_batch_max"`
+	// PublishBatchMax 是发布到 Redis 时一次网络往返最多合并的弹幕条数。
+	// 逐条发布时每条都要一次往返，而弹幕很小，往返开销远大于消息本身。
+	PublishBatchMax   int           `mapstructure:"publish_batch_max"`
+	SubReadyTimeout   time.Duration `mapstructure:"sub_ready_timeout"`
+	ReconcileInterval time.Duration `mapstructure:"reconcile_interval"`
 }
 
 // ClientConfig 是交互式 CLI 客户端的默认值。

@@ -101,7 +101,7 @@ export class RoomConnection {
       this.attempt = 0
       this.events.onStatus('live')
     }
-    socket.onmessage = (event) => this.dispatch(event.data)
+    socket.onmessage = (event) => this.handleFrame(event.data)
     // onerror 之后一定会跟一个 onclose，重连逻辑统一放在 onclose 里，避免触发两次。
     socket.onerror = () => {}
     socket.onclose = () => {
@@ -111,8 +111,21 @@ export class RoomConnection {
     }
   }
 
-  private dispatch(raw: unknown): void {
+  /**
+   * 处理收到的帧。
+   *
+   * 服务端会把多条弹幕合并进同一帧来省系统调用（见 internal/ws/client.go
+   * 的写合并），帧内用换行分隔。只有一条时就是普通 JSON——两种情况都走这里，
+   * 所以不必区分。编码 JSON 时字符串里的换行会被转义，裸换行不会出现在正文里。
+   */
+  private handleFrame(raw: unknown): void {
     if (typeof raw !== 'string') return
+    for (const line of raw.split('\n')) {
+      if (line) this.dispatch(line)
+    }
+  }
+
+  private dispatch(raw: string): void {
     let packet: WsPacket
     try {
       packet = JSON.parse(raw) as WsPacket

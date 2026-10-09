@@ -59,6 +59,14 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.WS.WorkerCount != 100 {
 		t.Errorf("ws.worker_count = %d, want 100", cfg.WS.WorkerCount)
 	}
+	if cfg.WS.WriteBatchMax != 64 {
+		t.Errorf("ws.write_batch_max = %d, want 64", cfg.WS.WriteBatchMax)
+	}
+	// 发送队列缓冲刻意取小：它同时是每连接的常驻内存，调大只会把
+	// "客户端跟不上"掩盖更久，不改变稳态吞吐。
+	if cfg.WS.ClientSendChanSize != 512 {
+		t.Errorf("ws.client_send_chan_size = %d, want 512", cfg.WS.ClientSendChanSize)
+	}
 	if cfg.Kafka.Topic != "danmaku_save_topic" {
 		t.Errorf("kafka.topic = %q, want danmaku_save_topic", cfg.Kafka.Topic)
 	}
@@ -68,8 +76,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Kafka.Consumer.FetchDefault != 5242880 {
 		t.Errorf("kafka.consumer.fetch_default = %d, want 5242880", cfg.Kafka.Consumer.FetchDefault)
 	}
-	if cfg.Benchmark.ActiveUserRatio != 0.001 {
-		t.Errorf("benchmark.active_user_ratio = %v, want 0.001", cfg.Benchmark.ActiveUserRatio)
+	if cfg.Benchmark.ActiveUserRatio != 0.06 {
+		t.Errorf("benchmark.active_user_ratio = %v, want 0.06", cfg.Benchmark.ActiveUserRatio)
 	}
 }
 

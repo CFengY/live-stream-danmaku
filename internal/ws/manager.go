@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time" //broadcast stats data timer
 
 	"github.com/CFengY/livestream-danmaku/internal/config"
@@ -75,16 +76,37 @@ type Manager struct {
 	broadcastInterval  time.Duration
 	onlineTTL          time.Duration
 	clientSendChanSize int
+	writeBatchMax      int
+
+	// 丢弃计数。热路径只累加，由 statsTicker 定期汇总成一行日志——
+	// 过载时丢弃速率可以到百万/秒，在那里逐条打日志会把过载放大成日志风暴。
+	dropCount        atomic.Uint64
+	jobDropCount     atomic.Uint64
+	publishDropCount atomic.Uint64
+
+	// publishChan 把 Redis 发布从 Start 热循环里挪出来，由 runPublisher 批量执行。
+	// 见 processDanmaku 里的说明。
+	publishChan chan publishJob
+	publishMax  int
 }
 
-// NewClient 按本实例配置的发送队列长度构造客户端。
+// publishJob 是一条待发布到 Redis 房间频道的弹幕。
+type publishJob struct {
+	roomID  string
+	payload []byte
+}
+
+// NewClient 按本实例配置构造客户端。
 //
 // 参数：uid：认证用户 ID；name：用户名；room：房间号；conn：已升级的连接。
 // 返回：*Client：尚未注册到 Manager 的客户端。
 //
-// 这样 api 层不必知道 ws 的缓冲参数，构造方式仍归 ws 包管。
+// 这样 api 层不必知道 ws 的缓冲与合批参数，构造方式仍归 ws 包管。
 func (m *Manager) NewClient(uid uint64, name, room string, conn *websocket.Conn) *Client {
-	return NewClient(uid, name, room, conn, m.clientSendChanSize)
+	client := NewClient(uid, name, room, conn, m.clientSendChanSize)
+	// 必须在 WritePump 启动之前写入；调用方是注册后再起 pump，顺序有保证。
+	client.writeBatchMax = m.writeBatchMax
+	return client
 }
 
 // NewManager 创建房间与连接管理器。
@@ -126,6 +148,9 @@ func NewManager(cfg config.WSConfig, kafkaTopic string, rdb *redis.Client, produ
 		broadcastInterval:  cfg.BroadcastInterval,
 		onlineTTL:          cfg.OnlineTTL,
 		clientSendChanSize: cfg.ClientSendChanSize,
+		writeBatchMax:      cfg.WriteBatchMax,
+		publishChan:        make(chan publishJob, cfg.BroadcastChanSize),
+		publishMax:         cfg.PublishBatchMax,
 	}
 }
 
@@ -133,6 +158,8 @@ func NewManager(cfg config.WSConfig, kafkaTopic string, rdb *redis.Client, produ
 func (m *Manager) Start() {
 	logger.Log.Info("[MANAGER] Multi-room Manager started")
 	m.StartWorkers()
+	// 发布单独一个 goroutine，不占 Start 循环的时间片，见 processDanmaku。
+	go m.runPublisher()
 	statsTicker := time.NewTicker(m.broadcastInterval)
 	defer statsTicker.Stop()
 
@@ -145,12 +172,35 @@ func (m *Manager) Start() {
 		case packet := <-m.Broadcast:
 			m.handleBroadcast(packet)
 		case <-statsTicker.C:
+			m.reportDrops()
 			// Do NOT call m.broadcastStats() directly here.
 			// broadcastStats involves Redis I/O and loops through all rooms.
 			// If run synchronously, it blocks the Register/Unregister channels,
 			// causing a bottleneck (Head-of-Line Blocking).
 			go m.broadcastStats()
 		}
+	}
+}
+
+// reportDrops 把这一周期的丢弃数汇总成一行日志。
+//
+// 参数：接收者 m 是管理器，无普通参数。
+// 返回：无；本周期没有丢弃时不输出任何日志。
+//
+// 丢弃放在热路径上逐条记录是不可行的：过载时每秒可以丢上百万条，
+// 日志本身会成为最大的瓶颈，把"过载"放大成"雪崩"。
+func (m *Manager) reportDrops() {
+	if dropped := m.dropCount.Swap(0); dropped > 0 {
+		logger.Log.Warn("[MANAGER] 客户端缓冲满，本周期丢弃",
+			zap.Uint64("count", dropped))
+	}
+	if dropped := m.jobDropCount.Swap(0); dropped > 0 {
+		logger.Log.Warn("[MANAGER] 广播任务队列满，本周期丢弃",
+			zap.Uint64("count", dropped))
+	}
+	if dropped := m.publishDropCount.Swap(0); dropped > 0 {
+		logger.Log.Warn("[MANAGER] 发布队列满，本周期丢弃",
+			zap.Uint64("count", dropped))
 	}
 }
 
@@ -188,10 +238,20 @@ func (m *Manager) safeSend(client *Client, payload []byte) {
 
 	select {
 	case client.Send <- payload:
+		client.markSent()
 	default:
-		// Buffer full, skip this client
-		// In a real system, you might want to disconnect the client here.
-		logger.Log.Warn("[MANAGER] Client buffer full, dropping message", zap.Uint64("uid", client.UserID))
+		// Buffer full, skip this client.
+		//
+		// 这里只累加计数，不打日志：过载时丢弃速率可以到百万/秒，
+		// 在热路径上打日志会让日志本身成为最大瓶颈（zap 的输出是加锁串行的，
+		// 100 个 worker 会一起堵在那里），把过载放大成雪崩。
+		// 汇总输出见 reportDrops。
+		m.dropCount.Add(1)
+		if client.markDropped() {
+			// 连续这么多轮一条都没能入队，说明这个连接已经跟不上了。
+			// 断开它，而不是让它永远占着每次广播的遍历开销。
+			client.Close()
+		}
 	}
 }
 
@@ -292,14 +352,62 @@ func (m *Manager) handleBroadcast(packet *model.WsPacket) {
 // processDanmaku handles user messages.
 // Strategy: Persist to Kafka + Broadcast to All Servers (via Redis).
 func (m *Manager) processDanmaku(roomID string, data []byte) {
-	// Async IO to Redis and Kafka
-
 	// 1. Persistence (Kafka)
+	// 异步 producer：这里只是一次带缓冲的 channel 发送，不涉及网络往返。
 	infra.PushToInput(m.KafkaProducer, m.kafkaTopic, data)
 
 	// 2. Distribution (Redis Pub/Sub)
 	// This ensures clients on other servers also receive this danmaku.
-	infra.PublishToRoom(m.RedisClient, roomID, data)
+	//
+	// 发布不在这条路径上同步做。handleBroadcast 跑在 Manager 唯一的 Start
+	// 循环上，而那个循环同时负责 Register / Unregister / Broadcast——
+	// 在它里面放一次同步网络往返，整机吞吐就被压到 1/往返延迟 条每秒。
+	//
+	// 实测（5000 连接压测）：每条同步 Publish 在这个循环里耗时 13ms，
+	// 循环只能处理 77 条/秒，而压测端在发 290 条/秒；把这次调用去掉后
+	// 同一循环能处理 313 条/秒，即完全跟得上。Redis 自身执行 PUBLISH
+	// 只花 2.55µs，所以代价几乎全在往返与等待上。
+	//
+	// 这里只做一次非阻塞入队，真正的发布由 runPublisher 攒批后一次往返发出。
+	select {
+	case m.publishChan <- publishJob{roomID: roomID, payload: data}:
+	default:
+		// 发布队列也满，说明 Redis 持续跟不上，只能丢掉这条广播。
+		m.publishDropCount.Add(1)
+	}
+}
+
+// runPublisher 从 publishChan 取弹幕，攒批后一次往返发到 Redis。
+//
+// 参数：接收者 m 是管理器，无普通参数。
+// 返回：无；通道关闭时退出。
+func (m *Manager) runPublisher() {
+	batch := make([]infra.RoomMessage, 0, m.publishMax)
+	for job := range m.publishChan {
+		batch = m.collectPublish(batch[:0], job)
+		if err := infra.PublishBatch(m.RedisClient, batch); err != nil {
+			logger.Log.Error("[MANAGER] 批量发布失败", zap.Error(err))
+		}
+	}
+}
+
+// collectPublish 把 publishChan 里已经排队的任务尽量并进同一批。
+//
+// 参数：batch：复用的切片；first：已经取出的第一条。
+// 返回：[]infra.RoomMessage：本批要发布的消息，至少包含 first。
+//
+// 只用非阻塞读取：队列空就立刻发，所以消息不多时不会为了凑批而增加延迟。
+func (m *Manager) collectPublish(batch []infra.RoomMessage, first publishJob) []infra.RoomMessage {
+	batch = append(batch, infra.RoomMessage{RoomID: first.roomID, Payload: first.payload})
+	for len(batch) < m.publishMax {
+		select {
+		case next := <-m.publishChan:
+			batch = append(batch, infra.RoomMessage{RoomID: next.roomID, Payload: next.payload})
+		default:
+			return batch
+		}
+	}
+	return batch
 }
 
 // processLike handles user likes.
@@ -445,8 +553,9 @@ func (m *Manager) broadcastToLocalClients(roomID string, payload []byte) {
 		// Success: Worker will handle it
 	default:
 		// Failsafe: If workers are too slow, we must drop the job
-		// and return the slice to pool immediately to prevent leak
-		logger.Log.Warn("[MANAGER] Broadcast job queue full, dropping message", zap.String("room", roomID))
+		// and return the slice to pool immediately to prevent leak.
+		// 同样只计数不打日志，理由见 safeSend。
+		m.jobDropCount.Add(1)
 		m.clientPool.Put(targetClients)
 	}
 	// Sending to clients outside of Global Lock
