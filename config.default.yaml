@@ -20,7 +20,7 @@ server:
   port: "8080"
   # HS256 签名密钥。留空则由环境变量 JWT_SECRET 提供，且环境变量优先级更高。
   # 长度不足 32 字节时服务拒绝启动。不要在这里填真实密钥。
-  jwt_secret: ""
+  jwt_secret: "2b12af98e0a09378660e12857948b97e7153a2dbc56fcd5f369c791c9945385b"
 
 # ── MySQL ────────────────────────────────────────────────────────────
 mysql:
@@ -141,18 +141,19 @@ client:
 benchmark:
   # 目标服务端列表，连接按 Round-Robin 均摊。压多实例时逐个列出。
   hosts:
-    - localhost:8081
-    - localhost:8082
+    - localhost:8080
+    #- localhost:8081
+    #- localhost:8082
   # 并发连接数。可用 -c 覆盖。
-  total_clients: 30000
+  total_clients: 5000
   # 发言者比例，其余为只收不发的潜水用户。
-  active_user_ratio: 0.001
+  active_user_ratio: 0.06
   # 发言者的平均发送间隔。可用 -r 覆盖。
   message_interval: 1s
   # 每个房间容纳的机器人数，用于把连接分散到多个房间。
   room_capacity: 100000
   # 建连速度限制：每个周期才发起一个连接，避免触发端口或连接数上限。
-  ramp_up_speed: 1ms
+  ramp_up_speed: 3ms
   # 周期性汇总报告的间隔。
   report_interval: 10s
   # 房间名前缀，%d 处填入房间序号。
