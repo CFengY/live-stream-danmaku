@@ -76,8 +76,10 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Kafka.Consumer.FetchDefault != 5242880 {
 		t.Errorf("kafka.consumer.fetch_default = %d, want 5242880", cfg.Kafka.Consumer.FetchDefault)
 	}
-	if cfg.Benchmark.ActiveUserRatio != 0.06 {
-		t.Errorf("benchmark.active_user_ratio = %v, want 0.06", cfg.Benchmark.ActiveUserRatio)
+	// 用范围而不是具体值：这是每次压测都会调的旋钮，钉死它只会在调参时误报。
+	// 这里要验证的是浮点能正确解码，以及取值落在合法区间内。
+	if r := cfg.Benchmark.ActiveUserRatio; r <= 0 || r > 1 {
+		t.Errorf("benchmark.active_user_ratio = %v, 应落在 (0, 1]", r)
 	}
 }
 

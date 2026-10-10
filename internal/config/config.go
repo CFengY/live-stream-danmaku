@@ -59,6 +59,11 @@ type ServerConfig struct {
 	// JWTSecret 是 HS256 签名密钥。留空时必须由环境变量 JWT_SECRET 提供，
 	// 长度下限由 auth.NewTokens 统一校验。
 	JWTSecret string `mapstructure:"jwt_secret"`
+	// SkipUserLookup 跳过受保护接口的用户存在性查询，直接把 token 里的
+	// 用户视为合法。只用于压测：每个 WebSocket 握手都会查一次用户表，
+	// 几千条并发连接会把 MySQL 打满、握手超时。
+	// 打开它等于放弃「用户已被删除」这层校验，生产环境必须保持 false。
+	SkipUserLookup bool `mapstructure:"skip_user_lookup"`
 }
 
 // MySQLConfig 描述 MySQL 连接与连接池参数。

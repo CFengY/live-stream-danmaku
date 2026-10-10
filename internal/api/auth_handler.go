@@ -26,7 +26,23 @@ type AuthHandler struct {
 	service   *service.AuthService
 	tokens    *auth.Tokens
 	blacklist auth.Blacklist
+	// skipUserLookup 为 true 时 RequireAuth 不再查库，直接用 token 里的
+	// 用户 ID 构造用户对象。只用于压测，见 DisableUserLookup。
+	skipUserLookup bool
 }
+
+// DisableUserLookup 关闭受保护接口的用户存在性查询，只用于压测。
+//
+// 参数：接收者 h：认证处理器。
+// 返回：无。
+//
+// 每个 WebSocket 握手原本都会查一次用户表；几千条并发连接会把 MySQL 打满，
+// 查询超时导致握手失败、连接建立不起来。关掉之后只剩「验签 + 查黑名单」，
+// 两者都不碰数据库。
+//
+// 代价是放弃「用户已被删除」这层校验：只要 token 签名有效且未被撤销就放行。
+// 构造出的用户对象只有 ID，用户名为空。必须在开始对外服务之前调用。
+func (h *AuthHandler) DisableUserLookup() { h.skipUserLookup = true }
 
 // NewAuthHandler 创建注册、登录及请求鉴权的 HTTP 处理器。
 //
@@ -125,14 +141,20 @@ func (h *AuthHandler) RequireAuth() gin.HandlerFunc {
 			unauthorized(c)
 			return
 		}
-		user, err := h.service.FindUser(c.Request.Context(), identity.UserID)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			unauthorized(c)
-			return
-		}
-		if err != nil {
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "authentication unavailable"})
-			return
+		var user *model.User
+		if h.skipUserLookup {
+			// 压测模式：不查库，直接用 token 里的用户 ID。
+			user = &model.User{ID: identity.UserID}
+		} else {
+			user, err = h.service.FindUser(c.Request.Context(), identity.UserID)
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				unauthorized(c)
+				return
+			}
+			if err != nil {
+				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "authentication unavailable"})
+				return
+			}
 		}
 		c.Set(authenticatedUserKey, user)
 		c.Set(authenticatedIdentityKey, identity)

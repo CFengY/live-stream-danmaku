@@ -102,6 +102,11 @@ func main() {
 	defer sessions.Close()
 	chatHandler := api.NewChatHandler(chatService, manager, sessions)
 	authHandler := api.NewAuthHandler(service.NewAuthService(repo.NewUserRepo(db)), tokens, blacklist)
+	if cfg.Server.SkipUserLookup {
+		// 压测开关：把用户表查询从握手路径上摘掉。
+		authHandler.DisableUserLookup()
+		logger.Log.Warn("[SERVER] 已关闭用户存在性查询，仅应用于压测；对外服务不要开启")
+	}
 
 	// 6. Init Router
 	// r := gin.Default()

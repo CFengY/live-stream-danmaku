@@ -298,3 +298,55 @@ func TestWebSocketSubprotocolToken(t *testing.T) {
 		t.Fatal("invalid subprotocol token accepted")
 	}
 }
+
+// TestSkipUserLookup 验证压测开关：关闭查询后不再碰用户表，
+// 签名有效且未被撤销的 token 即使对应用户不存在也放行；未开启时仍然拒绝。
+//
+// 参数：t：Go 测试框架提供的测试上下文。
+// 返回：无返回值；通过 t 报告测试结果，用户存储刻意留空。
+func TestSkipUserLookup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	logger.InitLogger("dev")
+
+	tokens, _ := auth.NewTokens(strings.Repeat("s", 32))
+	redisServer := miniredis.RunT(t)
+	redisClient := redis.NewClient(&redis.Options{
+		Addr: redisServer.Addr(), MaxRetries: -1, ContextTimeoutEnabled: true,
+	})
+	defer redisClient.Close()
+
+	// 存储里没有任何用户：FindByID 一律返回 gorm.ErrRecordNotFound
+	h := NewAuthHandler(service.NewAuthService(&memoryUsers{}), tokens, auth.NewRedisBlacklist(redisClient))
+	r := gin.New()
+	r.GET("/me", h.RequireAuth(), h.Me)
+
+	token, err := tokens.Issue(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func() int {
+		req := httptest.NewRequest("GET", "/me", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	if got := call(); got != 401 {
+		t.Fatalf("默认应查库并因用户不存在拒绝，得到 %d", got)
+	}
+
+	h.DisableUserLookup()
+	if got := call(); got != 200 {
+		t.Fatalf("关闭查询后应放行，得到 %d", got)
+	}
+
+	// 关掉的只是用户存在性校验：token 本身仍然要验签
+	badReq := httptest.NewRequest("GET", "/me", nil)
+	badReq.Header.Set("Authorization", "Bearer not-a-token")
+	badW := httptest.NewRecorder()
+	r.ServeHTTP(badW, badReq)
+	if badW.Code != 401 {
+		t.Fatalf("关闭查询不等于放行伪造 token，得到 %d", badW.Code)
+	}
+}
