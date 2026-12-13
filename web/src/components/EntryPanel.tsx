@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { describeAuthError, login, register } from '../api/rest'
 import type { Session } from '../hooks/useSession'
+import { Icon } from './Icon'
+import { EntryHeader } from './EntryHeader'
 
 interface Props {
   session: Session | null
@@ -25,6 +27,7 @@ export function EntryPanel({ session, notice, onEnter, onSignOut }: Props) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [room, setRoom] = useState('1001')
+  const [visible, setVisible] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -63,91 +66,84 @@ export function EntryPanel({ session, notice, onEnter, onSignOut }: Props) {
   }
 
   const switchMode = () => {
+    setVisible(false)
     setMode((current) => (current === 'login' ? 'register' : 'login'))
     setError(null)
   }
 
   return (
-    <div className="entry">
-      <header className="entry__head">
-        <p className="label entry__eyebrow">LIVESTREAM DANMAKU</p>
-        <h1 className="entry__title">直播弹幕</h1>
-        <p className="entry__lede">
-          {session
-            ? `已登录为 ${session.user.username}。填个房间号进去。`
-            : '进房间后，你发的每一句都会由服务端广播给房间里的所有连接。'}
-        </p>
-      </header>
-
-      <form className="entry__form" onSubmit={enter}>
-        {session ? (
-          <div className="entry__account">
-            <span className="label">当前账号</span>
-            <span className="entry__account-name">
-              {session.user.username}
-              <button className="entry__link" type="button" onClick={onSignOut}>
-                退出登录
-              </button>
-            </span>
-          </div>
-        ) : (
-          <>
-            <label className="field">
-              <span className="label">用户名</span>
-              <input
-                className="field__input mono"
-                value={username}
-                onChange={(event) => setUsername(event.target.value)}
-                placeholder="3–50 位字母、数字或下划线"
-                autoComplete="username"
-                autoCapitalize="none"
-                spellCheck={false}
-                required
-              />
-            </label>
-            <label className="field">
-              <span className="label">密码</span>
-              <input
-                className="field__input mono"
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder="8–72 字节"
-                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                required
-              />
-            </label>
-          </>
-        )}
-
-        <label className="field">
-          <span className="label">房间</span>
-          <input
-            className="field__input mono"
-            value={room}
-            onChange={(event) => setRoom(event.target.value)}
-            placeholder="1001"
-            inputMode="numeric"
-            required
-          />
-        </label>
-
-        <div className="entry__actions">
-          <button className="entry__submit" type="submit" disabled={busy}>
-            {busy ? '处理中…' : mode === 'register' && !session ? '注册并进入' : '进入房间'}
-          </button>
-          {!session && (
-            <button className="entry__link" type="button" onClick={switchMode}>
-              {mode === 'login' ? '还没有账号？注册' : '已有账号？登录'}
-            </button>
-          )}
+    <main className="entry">
+      <EntryHeader />
+      <div className="entry__body">
+        <div className="welcome">
+          <h1>一起发弹幕
+            <svg viewBox="0 0 64 54" aria-hidden="true">
+              <path fill="#ffd887" d="M28 1c0 14 6 22 19 24-13 2-19 10-19 24-1-14-6-22-19-24C22 23 27 15 28 1Z" />
+              <path fill="#fff5dc" d="m53 2 2 8 7 2-7 3-2 7-2-7-7-3 7-2Zm-3 33 2 6 6 2-6 2-2 7-2-7-6-2 6-2Z" />
+            </svg>
+          </h1>
+          <p>和朋友进入同一个房间，看见彼此的弹幕。</p>
         </div>
-
-        {/* 错误放在操作下方，紧挨着需要修改的地方。role=alert 让读屏器也能听到。 */}
-        <p className="entry__error" role="alert">
-          {error ?? notice ?? ''}
-        </p>
-      </form>
-    </div>
+        <form className="panel entry__form" onSubmit={enter} aria-label={session ? '选择房间' : mode === 'login' ? '登录' : '注册'}>
+          {session ? (
+            <>
+              <h2>选择房间</h2>
+              <div className="account">
+                <Icon name="user" />
+                <span className="account__name" title={session.user.username}>{session.user.username}</span>
+                <button type="button" onClick={onSignOut}>退出登录</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mode">
+                <h2>{mode === 'login' ? '登录' : '注册'}</h2>
+                <span>{mode === 'login' ? '没有账号？' : '已有账号？'}</span>
+                <button type="button" disabled={busy} onClick={switchMode}>
+                  {mode === 'login' ? '注册' : '登录'}
+                </button>
+              </div>
+              <div className="field">
+                <label htmlFor="username">用户名</label>
+                <div className="control">
+                  <Icon name="user" />
+                  <input id="username" value={username} onChange={event => setUsername(event.target.value)}
+                    placeholder={mode === 'register' ? '3–50 位字母、数字或下划线' : '请输入用户名'}
+                    autoComplete="username" autoCapitalize="none" spellCheck={false} required />
+                </div>
+              </div>
+              <div className="field">
+                <label htmlFor="password">密码</label>
+                <div className="control">
+                  <Icon name="password" />
+                  <input id="password" type={visible ? 'text' : 'password'} value={password}
+                    onChange={event => setPassword(event.target.value)}
+                    placeholder={mode === 'register' ? '8–72 字节' : '请输入密码'}
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    autoCapitalize="none" spellCheck={false} required />
+                  <button type="button" className="visibility" aria-label={visible ? '隐藏密码' : '显示密码'}
+                    onClick={() => setVisible(!visible)}>
+                    <Icon name={visible ? 'hide' : 'show'} />
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+          <div className="field">
+            <label htmlFor="room">房间号</label>
+            <div className="control">
+              <Icon name="room" />
+              <input id="room" value={room} onChange={event => setRoom(event.target.value)}
+                autoComplete="off" autoCapitalize="none" placeholder="输入约定好的房间号" required />
+            </div>
+          </div>
+          {error || notice ? <p className="entry__error" role="alert">{error || notice}</p> : null}
+          <button className="primary enter" type="submit" disabled={busy}>
+            {busy ? '处理中…' : mode === 'register' && !session ? '注册并进入房间' : '进入房间'}
+            <Icon name="enter" />
+          </button>
+        </form>
+      </div>
+    </main>
   )
 }

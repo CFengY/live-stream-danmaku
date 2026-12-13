@@ -18,6 +18,7 @@ export default function App() {
   const { session, signIn, signOut } = useSession()
   const [room, setRoom] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [showMessages, setShowMessages] = useState(true)
   const [sweepId, setSweepId] = useState(0)
 
   const stageRef = useRef<DanmakuStage | null>(null)
@@ -77,6 +78,7 @@ export default function App() {
       signIn(next)
       telemetry.reset()
       setNotice(null)
+      setShowMessages(true)
       setRoom(target)
     },
     [signIn],
@@ -88,29 +90,24 @@ export default function App() {
     setNotice(null)
   }, [])
 
-  return (
-    <div className="app">
-      <Stage live={live} sweepId={sweepId} onStage={handleStage} onDrop={handleDrop}>
-        {room !== null && session ? (
-          <Osd
-            room={room}
-            username={session.user.username}
-            status={status}
-            detail={detail}
-            stats={stats}
-          />
-        ) : (
-          <EntryPanel session={session} notice={notice} onEnter={enterRoom} onSignOut={signOut} />
-        )}
-      </Stage>
+  if (!room || !session) {
+    return <EntryPanel session={session} notice={notice} onEnter={enterRoom} onSignOut={signOut} />
+  }
 
-      {room !== null && session ? (
-        <div className="console">
+  return (
+    <main className="room">
+      <Stage live={live} showMessages={showMessages} sweepId={sweepId} onStage={handleStage} onDrop={handleDrop}>
+        <Osd room={room} username={session.user.username} status={status} detail={detail}
+          stats={stats} onLeave={leaveRoom} showMessages={showMessages}
+          onToggleMessages={() => setShowMessages(value => !value)} />
+      </Stage>
+      <section className="console" aria-label="互动区">
+        <div className="measurements">
           <RateStrip />
-          <Telemetry onLeave={leaveRoom} notice={notice} />
-          <Composer connection={connection} onBlocked={setNotice} />
+          <Telemetry notice={notice} />
         </div>
-      ) : null}
-    </div>
+        <Composer connection={connection} onBlocked={setNotice} />
+      </section>
+    </main>
   )
 }

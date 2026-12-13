@@ -84,7 +84,7 @@ export function describeAuthError(error: unknown, action: 'login' | 'register'):
     return '出了点问题，再试一次'
   }
   if (error.status === NETWORK_STATUS) {
-    return '连不上服务器，确认后端已经启动（go run ./cmd/server）'
+    return '暂时无法连接，请检查网络后重试'
   }
   switch (error.status) {
     case 400:
@@ -96,7 +96,7 @@ export function describeAuthError(error: unknown, action: 'login' | 'register'):
     case 409:
       return '这个用户名已经被占用，换一个'
     case 503:
-      return '服务暂时不可用（Redis 连接异常），稍后再试'
+      return '服务暂时不可用，请稍后再试'
     default:
       return `服务器返回 ${error.status}`
   }

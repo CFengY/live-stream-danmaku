@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- 舞台的黑，一条正在掠过的弹幕，右上角是上播指示灯 -->
-  <rect width="32" height="32" rx="6" fill="#06080b" />
-  <rect x="4" y="13" width="18" height="6" rx="3" fill="#e8edf3" />
-  <circle cx="25" cy="9" r="3" fill="#ff3b30" />
+<svg viewBox="0 0 48 44" xmlns="http://www.w3.org/2000/svg">
+  <path d="m15 3 9 8 9-8" fill="none" stroke="#9bf4e2" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="1" y="9" width="46" height="33" rx="11" fill="#9bf4e2"/>
+  <rect x="6" y="13.5" width="36" height="24" rx="7" fill="#132851"/>
+  <path d="M16 22v4m16-4v4m-12 3q4 4 8 0" fill="none" stroke="#9bf4e2" stroke-linecap="round" stroke-width="3.2"/>
 </svg>

@@ -1,5 +1,6 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { RoomConnection } from '../api/room'
+import { Icon } from './Icon'
 
 interface Props {
   connection: RoomConnection | null
@@ -13,6 +14,9 @@ const MAX_LEN = 200
 export function Composer({ connection, onBlocked }: Props) {
   const [draft, setDraft] = useState('')
   const [liked, setLiked] = useState(false)
+
+  const likeTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(likeTimer.current), [])
 
   const send = (event: FormEvent) => {
     event.preventDefault()
@@ -37,35 +41,28 @@ export function Composer({ connection, onBlocked }: Props) {
     }
     if (connection.like(1)) {
       setLiked(true)
-      window.setTimeout(() => setLiked(false), 240)
+      window.clearTimeout(likeTimer.current)
+      likeTimer.current = window.setTimeout(() => setLiked(false), 550)
+    } else {
+      onBlocked('连接断了，请稍后再点赞')
     }
   }
 
   return (
     <form className="composer" onSubmit={send}>
-      <input
-        className="composer__input"
-        value={draft}
-        onChange={(event) => setDraft(event.target.value.slice(0, MAX_LEN))}
-        placeholder="说点什么…"
-        aria-label="弹幕内容"
-        autoComplete="off"
-        maxLength={MAX_LEN}
-      />
-      <span className="composer__count mono" aria-hidden="true">
-        {draft.length > 0 ? `${draft.length}/${MAX_LEN}` : ''}
-      </span>
-      <button className="composer__send" type="submit" disabled={!draft.trim()}>
-        发送
+      <div className="control composer__input">
+        <Icon name="message" />
+        <input value={draft} onChange={event => setDraft(event.target.value.slice(0, MAX_LEN))}
+          placeholder="发一条弹幕…" aria-label="弹幕内容" autoComplete="off" maxLength={MAX_LEN} />
+        {draft.length > 0 && (
+          <span className="composer__count" aria-hidden="true">{draft.length}/{MAX_LEN}</span>
+        )}
+      </div>
+      <button className="primary composer__send" type="submit" disabled={!draft.trim()} aria-label="发送">
+        <Icon name="send" /><span>发送</span>
       </button>
-      <button
-        className="composer__like"
-        type="button"
-        onClick={like}
-        data-liked={liked ? 'true' : 'false'}
-        aria-label="点赞"
-      >
-        ♥
+      <button className="composer__like" type="button" onClick={like} data-liked={liked} aria-label="点赞">
+        <Icon name="like" /><span>点赞</span>
       </button>
     </form>
   )

@@ -18,7 +18,6 @@ function Stat({ label, value, unit }: StatProps) {
 }
 
 interface Props {
-  onLeave: () => void
   notice: string | null
 }
 
@@ -29,14 +28,14 @@ interface Props {
  * 扇出回到这条连接的时间——不含浏览器到服务端的那一段。它只在收到
  * 自己发的弹幕时更新，所以是"我这条消息绕了多久回来"。
  */
-export function Telemetry({ onLeave, notice }: Props) {
+export function Telemetry({ notice }: Props) {
   const state = useSyncExternalStore(telemetry.subscribe, telemetry.getSnapshot)
 
   return (
     <div className="telemetry">
       <div className="telemetry__stats">
         <Stat
-          label="广播"
+          label="广播延迟"
           value={state.latency === null ? '—' : String(state.latency)}
           unit={state.latency === null ? undefined : 'ms'}
         />
@@ -46,16 +45,7 @@ export function Telemetry({ onLeave, notice }: Props) {
         {state.dropped > 0 && <Stat label="本机丢弃" value={String(state.dropped)} unit="条" />}
       </div>
 
-      <div className="telemetry__tail">
-        {notice ? (
-          <span className="telemetry__notice" role="status">
-            {notice}
-          </span>
-        ) : null}
-        <button className="telemetry__leave" type="button" onClick={onLeave}>
-          离开房间
-        </button>
-      </div>
+      {notice ? <span className="notice" role="status">{notice}</span> : null}
     </div>
   )
 }
