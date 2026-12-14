@@ -1,4 +1,5 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { isPastReset, watchDemoReset } from '../lib/demoReset'
 import type { User } from '../api/rest'
 
 export interface Session {
@@ -17,6 +18,14 @@ export function loadSession(): Session | null {
     const parsed = JSON.parse(raw) as Session
     if (typeof parsed?.token !== 'string' || typeof parsed?.user?.username !== 'string') {
       return null
+    }
+    const segment = parsed.token.split('.')[1]
+    if (segment) {
+      const payload = JSON.parse(atob(segment.replace(/-/g, '+').replace(/_/g, '/')))
+      if (isPastReset(payload.iat)) {
+        sessionStorage.removeItem(STORAGE_KEY)
+        return null
+      }
     }
     return parsed
   } catch {
@@ -44,6 +53,10 @@ export function useSession() {
     }
     setSession(null)
   }, [])
+
+  useEffect(() => {
+    if (session) return watchDemoReset(signOut)
+  }, [session, signOut])
 
   return { session, signIn, signOut }
 }

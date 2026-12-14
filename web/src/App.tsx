@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Composer } from './components/Composer'
+import { DemoNotice } from './components/DemoNotice'
 import { EntryPanel } from './components/EntryPanel'
 import { Osd } from './components/Osd'
 import { RateStrip } from './components/RateStrip'
@@ -107,6 +108,7 @@ export default function App() {
           <Telemetry notice={notice} />
         </div>
         <Composer connection={connection} onBlocked={setNotice} />
+        <DemoNotice inRoom />
       </section>
     </main>
   )

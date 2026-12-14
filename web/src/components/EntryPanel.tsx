@@ -3,6 +3,7 @@ import { describeAuthError, login, register } from '../api/rest'
 import type { Session } from '../hooks/useSession'
 import { Icon } from './Icon'
 import { EntryHeader } from './EntryHeader'
+import { DemoNotice } from './DemoNotice'
 
 interface Props {
   session: Session | null
@@ -88,6 +89,7 @@ export function EntryPanel({ session, notice, onEnter, onSignOut }: Props) {
           {session ? (
             <>
               <h2>选择房间</h2>
+              <DemoNotice />
               <div className="account">
                 <Icon name="user" />
                 <span className="account__name" title={session.user.username}>{session.user.username}</span>
@@ -103,6 +105,7 @@ export function EntryPanel({ session, notice, onEnter, onSignOut }: Props) {
                   {mode === 'login' ? '注册' : '登录'}
                 </button>
               </div>
+              <DemoNotice />
               <div className="field">
                 <label htmlFor="username">用户名</label>
                 <div className="control">
