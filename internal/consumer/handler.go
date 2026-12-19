@@ -9,21 +9,25 @@ import (
 	"github.com/CFengY/livestream-danmaku/internal/config"
 	"github.com/CFengY/livestream-danmaku/internal/logger"
 	"github.com/CFengY/livestream-danmaku/internal/model"
-	"github.com/CFengY/livestream-danmaku/internal/repo"
 	"github.com/IBM/sarama"
 	"go.uber.org/zap"
 )
 
+// MessageBatchWriter abstracts batch persistence for DanmakuHandler.
+type MessageBatchWriter interface {
+	CreateInBatches(msgs []*model.DanmakuMessage) error
+}
+
 // DanmakuHandler handles Kafka messages and asynchronously flushes them to DB.
 type DanmakuHandler struct {
-	repo *repo.MessageRepo
+	repo MessageBatchWriter
 
-	// msgChan is the pipeline between Kafka consumer and DB worker.
-	// Its capacity acts as a backpressure mechanism: when it fills up,
-	// ConsumeClaim blocks and slows Kafka consumption down.
-	msgChan chan *model.DanmakuMessage
+	// msgChan is created fresh per consumer group session in Setup and closed in Cleanup,
+	// so Kafka rebalances never send to or close an already-closed channel.
+	msgChan       chan *model.DanmakuMessage
+	channelBuffer int
 
-	// wg ensures the DB worker finishes processing before the app exits.
+	// wg ensures the DB worker finishes processing before Cleanup returns.
 	wg sync.WaitGroup
 
 	// 以下参数来自 config.ConsumerConfig，构造时写入，运行期只读。
@@ -37,42 +41,65 @@ type DanmakuHandler struct {
 //
 // 参数：r：弹幕落盘仓储；cfg：批量大小、刷盘间隔、重试次数与队列缓冲长度。
 // 返回：*DanmakuHandler：尚未启动 DB worker 的处理器，worker 在 Setup 中随会话启动。
-func NewDanmakuHandler(r *repo.MessageRepo, cfg config.ConsumerConfig) *DanmakuHandler {
+func NewDanmakuHandler(r MessageBatchWriter, cfg config.ConsumerConfig) *DanmakuHandler {
+	buf := cfg.ChannelBuffer
+	if buf <= 0 {
+		buf = 1
+	}
+	batch := cfg.BatchSize
+	if batch <= 0 {
+		batch = 1
+	}
+	flush := cfg.FlushInterval
+	if flush <= 0 {
+		flush = time.Second
+	}
+	retries := cfg.MaxDBRetries
+	if retries <= 0 {
+		retries = 1
+	}
 	return &DanmakuHandler{
-		repo: r,
-		// Buffered channel to decouple consumption from DB writes.
-		msgChan:       make(chan *model.DanmakuMessage, cfg.ChannelBuffer),
-		batchSize:     cfg.BatchSize,
-		flushInterval: cfg.FlushInterval,
-		maxDBRetries:  cfg.MaxDBRetries,
+		repo:          r,
+		channelBuffer: buf,
+		batchSize:     batch,
+		flushInterval: flush,
+		maxDBRetries:  retries,
 		backoff:       cfg.Backoff,
 	}
 }
 
 // Setup is run at the beginning of a new session before ConsumeClaim.
-// to initialize assets or reset state
-// We start the background DB worker here.
+// We allocate a fresh session channel and start the background DB worker here.
 func (h *DanmakuHandler) Setup(session sarama.ConsumerGroupSession) error {
-	logger.Log.Info("[KAFKA HANDLER] Consumer group session started")
+	if logger.Log != nil {
+		logger.Log.Info("[KAFKA HANDLER] Consumer group session started")
+	}
 
-	// Start the background worker that listens to the channel and flushes to DB.
+	ch := make(chan *model.DanmakuMessage, h.channelBuffer)
+	h.msgChan = ch
+
 	h.wg.Add(1)
-	go h.dbWorker(session.Context())
+	go h.dbWorker(ch)
 
 	return nil
 }
 
-// Cleanup is run at the end of a session.once all ConsumeClaim goroutines have exited.
+// Cleanup is run at the end of a session, once all ConsumeClaim goroutines have exited.
 func (h *DanmakuHandler) Cleanup(sarama.ConsumerGroupSession) error {
-	logger.Log.Info("[KAFKA HANDLER] Consumer group session ending, shutting down worker...")
+	if logger.Log != nil {
+		logger.Log.Info("[KAFKA HANDLER] Consumer group session ending, shutting down worker...")
+	}
 
-	// Close the channel to signal the worker to finish up.
-	close(h.msgChan)
+	if h.msgChan != nil {
+		close(h.msgChan)
+		h.msgChan = nil
+	}
 
-	// Wait for the worker to flush remaining data and exit.
 	h.wg.Wait()
 
-	logger.Log.Info("[KAFKA HANDLER] Consumer group session ended cleanly")
+	if logger.Log != nil {
+		logger.Log.Info("[KAFKA HANDLER] Consumer group session ended cleanly")
+	}
 	return nil
 }
 
@@ -81,6 +108,7 @@ func (h *DanmakuHandler) Cleanup(sarama.ConsumerGroupSession) error {
 // This loop is now extremely fast as it involves no DB I/O.
 func (h *DanmakuHandler) ConsumeClaim(session sarama.ConsumerGroupSession, claim sarama.ConsumerGroupClaim) error {
 	ctx := session.Context()
+	ch := h.msgChan
 
 	// The loop continues until the claim is closed or the context is canceled.
 	for {
@@ -88,17 +116,16 @@ func (h *DanmakuHandler) ConsumeClaim(session sarama.ConsumerGroupSession, claim
 		// Case 1: Receive a new message from Kafka
 		case msg, ok := <-claim.Messages():
 			if !ok {
-				// Channel closed means the session is ending (Rebalance or Shutdown).
-				logger.Log.Warn("[KAFKA HANDLER] Message channel closed")
+				if logger.Log != nil {
+					logger.Log.Warn("[KAFKA HANDLER] Message channel closed")
+				}
 				return nil
 			}
 
 			// 1. Process and parse the message
 			danmaku, err := h.parseMessage(msg)
-			if err != nil {
-				// Log error but don't stop consumption
-				// logger.Log.Error("[KAFKA HANDLER] Parse error", zap.Error(err))
-				// Mark as consumed so we don't get stuck on a bad message
+			if err != nil || danmaku == nil {
+				// Skip malformed or non-danmaku packets so nil never enters DB batching.
 				session.MarkMessage(msg, "")
 				continue
 			}
@@ -107,13 +134,8 @@ func (h *DanmakuHandler) ConsumeClaim(session sarama.ConsumerGroupSession, claim
 			// If channel is full, this will block, providing natural backpressure
 			// to slow down Kafka consumption.
 			select {
-			case h.msgChan <- danmaku:
-				// 3. Mark message as consumed (At-Least-Once consideration below)
-				// Note: In high-perf async mode, we usually mark here.
-				// If the app crashes between here and DB flush, data is lost (trade-off for speed).
-				// If strict reliability is required, you must wait for DB ack, which defeats async purpose.
+			case ch <- danmaku:
 				session.MarkMessage(msg, "")
-			//Context canceled (Graceful Shutdown)
 			case <-ctx.Done():
 				return nil
 			}
@@ -124,50 +146,39 @@ func (h *DanmakuHandler) ConsumeClaim(session sarama.ConsumerGroupSession, claim
 	}
 }
 
-// dbWorker is the background goroutine responsible for batching and inserting into DB.
-func (h *DanmakuHandler) dbWorker(ctx context.Context) {
+// dbWorker drains msgChan until Cleanup closes it, batching and inserting into DB.
+func (h *DanmakuHandler) dbWorker(msgChan <-chan *model.DanmakuMessage) {
 	defer h.wg.Done()
 
-	// Local buffer for the worker
-	// only make once for each worker
 	buffer := make([]*model.DanmakuMessage, 0, h.batchSize)
 	ticker := time.NewTicker(h.flushInterval)
 	defer ticker.Stop()
 
-	logger.Log.Info("[DB WORKER] Worker started")
+	if logger.Log != nil {
+		logger.Log.Info("[DB WORKER] Worker started")
+	}
 
 	for {
 		select {
-		// Case 1: Receive message from Consumer
-		case msg, ok := <-h.msgChan:
+		case msg, ok := <-msgChan:
 			if !ok {
-				// Channel closed by Cleanup, flush remaining and exit
-				h.flushBuffer(ctx, buffer)
+				h.flushBuffer(context.Background(), buffer)
 				return
 			}
-			// Append message to buffer
-			buffer = append(buffer, msg)
-			// If buffer is full, flush to DB
-			if len(buffer) >= h.batchSize {
-				h.flushBuffer(ctx, buffer)
-				buffer = buffer[:0] // Reset buffer
+			if msg == nil {
+				continue
 			}
-
-		// Case 2: Time to flush
-		case <-ticker.C:
-			if len(buffer) > 0 {
-				h.flushBuffer(ctx, buffer)
+			buffer = append(buffer, msg)
+			if len(buffer) >= h.batchSize {
+				h.flushBuffer(context.Background(), buffer)
 				buffer = buffer[:0]
 			}
 
-		// Case 3: Context cancelled (Safety net)
-		case <-ctx.Done():
-			// Try one last flush if context allows, or just log
+		case <-ticker.C:
 			if len(buffer) > 0 {
-				logger.Log.Warn("[DB WORKER] Context done, attempting final flush")
-				h.flushBuffer(context.Background(), buffer) // Use background context to ensure flush
+				h.flushBuffer(context.Background(), buffer)
+				buffer = buffer[:0]
 			}
-			return
 		}
 	}
 }
@@ -176,19 +187,22 @@ func (h *DanmakuHandler) dbWorker(ctx context.Context) {
 func (h *DanmakuHandler) parseMessage(msg *sarama.ConsumerMessage) (*model.DanmakuMessage, error) {
 	var packet model.WsPacket
 	if err := json.Unmarshal(msg.Value, &packet); err != nil {
-		logger.Log.Error("[KAFKA HANDLER]Failed to unmarshal WsPacket", zap.Error(err))
+		if logger.Log != nil {
+			logger.Log.Error("[KAFKA HANDLER]Failed to unmarshal WsPacket", zap.Error(err))
+		}
 		return nil, err
 	}
 
-	//Filter: Only process Danmaku messages
+	// Filter: Only process Danmaku messages
 	if packet.Type != model.TypeDanmaku {
-		// Return nil without error to signal "skip this message"
-		return nil, nil // Or handle specific error types
+		return nil, nil
 	}
 
 	var danmaku model.DanmakuMessage
 	if err := json.Unmarshal(packet.Data, &danmaku); err != nil {
-		logger.Log.Error("[KAFKA HANDLER]Failed to unmarshal DanmakuMessage", zap.Error(err))
+		if logger.Log != nil {
+			logger.Log.Error("[KAFKA HANDLER]Failed to unmarshal DanmakuMessage", zap.Error(err))
+		}
 		return nil, err
 	}
 	return &danmaku, nil
@@ -200,32 +214,35 @@ func (h *DanmakuHandler) flushBuffer(ctx context.Context, batch []*model.Danmaku
 		return
 	}
 
-	// Copy slice to avoid race conditions if we were reusing the same backing array in complex ways,
-	// though here buffer[:0] is safe as long as insert finishes before next append.
-	// For repo calls, usually safe to pass directly.
 	count := len(batch)
 
 	// Retry Logic (For transient DB failures)
 	for i := 0; i < h.maxDBRetries; i++ {
 		err := h.repo.CreateInBatches(batch)
 		if err == nil {
-			logger.Log.Info("[DB WORKER] Saved batch to MySQL", zap.Int("count", count))
+			if logger.Log != nil {
+				logger.Log.Info("[DB WORKER] Saved batch to MySQL", zap.Int("count", count))
+			}
 			return
 		}
 
-		logger.Log.Warn("[DB WORKER] Insert failed, retrying...",
-			zap.Int("attempt", i+1),
-			zap.Error(err))
+		if logger.Log != nil {
+			logger.Log.Warn("[DB WORKER] Insert failed, retrying...",
+				zap.Int("attempt", i+1),
+				zap.Error(err))
+		}
 
-		// Backoff
 		select {
 		case <-time.After(h.backoff):
-			// Continue loop
 		case <-ctx.Done():
-			logger.Log.Error("[DB WORKER] Context cancelled during backoff, dropping data", zap.Int("count", count))
+			if logger.Log != nil {
+				logger.Log.Error("[DB WORKER] Context cancelled during backoff, dropping data", zap.Int("count", count))
+			}
 			return
 		}
 	}
 
-	logger.Log.Error("[DB WORKER] Final failure: Data dropped after retries", zap.Int("count", count))
+	if logger.Log != nil {
+		logger.Log.Error("[DB WORKER] Final failure: Data dropped after retries", zap.Int("count", count))
+	}
 }
